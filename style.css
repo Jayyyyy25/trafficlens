@@ -53,8 +53,31 @@ th{font-size:12px;color:var(--muted);font-weight:510}
 td:first-child,th:first-child{text-align:left}td small{display:block;font-size:11px;color:var(--muted)}
 .row-link{border:0;text-align:left;padding:2px 0;font-size:14px;font-weight:570}td.gain{color:#97430c}td.loss{color:#275781}
 .compose-area{padding:8px clamp(14px,1.7vw,28px) 12px}
-#composer{display:flex;align-items:flex-end;gap:8px;padding:12px;border:1px solid #c6cac0;border-radius:18px;background:#fff;box-shadow:0 2px 6px #1d261307}
-#composer:focus-within{border-color:#969f90}
+#composer {
+  display:flex;
+  align-items:flex-end;
+  gap:10px;
+  padding:8px 9px 8px 18px;
+  border:1px solid #dadada;
+  border-radius:26px;
+  background:white;
+  box-shadow:0 2px 6px rgb(0 0 0 / 5%);
+}
+#composer:focus-within {border-color:#737373;box-shadow:0 0 0 1px #737373}
+#composer #question {
+  field-sizing:content;
+  min-width:0;
+  min-height:34px;
+  max-height:8rem;
+  padding:5px 0;
+  background:transparent;
+  outline:none;
+}
+#composer .send {flex-shrink:0}
+#composer .send:focus-visible {outline:2px solid #444;outline-offset:2px}
+@media(forced-colors:active) {
+  #composer:focus-within {outline:2px solid Highlight}
+}
 textarea{resize:none;flex:1;width:100%;padding:0;border:0;min-height:48px;line-height:1.5;outline:none}
 .send,.primary{background:#22231f;color:white;border-color:#22231f}.send:hover,.primary:hover{background:#41433c;color:white}
 .send{width:34px;height:34px;padding:0;border-radius:50%;font-size:21px;font-weight:650}
