@@ -1,0 +1,25 @@
+{
+  "spec": {
+    "catalog": "p120",
+    "segment": "street:Jalan Imbi",
+    "change": "closure",
+    "period": "pm"
+  },
+  "journeys": [
+    {
+      "label": "Jalan Pudu near Imbi/Hang Tuah to Imbi/Bukit Bintang",
+      "from": "28930683",
+      "to": "264829625"
+    },
+    {
+      "label": "Imbi/Bukit Bintang to Jalan Pudu near Imbi/Hang Tuah",
+      "from": "264829625",
+      "to": "28930683"
+    },
+    {
+      "label": "Imbi/Lorong Pudu 14 to Imbi/Bukit Bintang",
+      "from": "4058230527",
+      "to": "264829625"
+    }
+  ]
+}

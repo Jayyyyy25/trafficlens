@@ -26,7 +26,7 @@ ASSETS = {
 def workflow_status():
     status = {"ai": False, "reason": "", "orchestration": "LangGraph",
               "model": os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
-              "city_catalog": KL_PATH.is_file()}
+              "city_catalog": KL_PATH.is_file(), "landmark_lookup": True}
     if not os.getenv("OPENAI_API_KEY"):
         path = ROOT / ".env.trafficlens.local"
         try:
@@ -198,15 +198,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, path.read_bytes(), mime)
 
     def do_POST(self):
-        if self.path not in ("/api/analyze", "/api/intent"):
+        if self.path not in ("/api/analyze", "/api/intent", "/api/landmark"):
             return self.send_error(404)
         port = self.server.server_port
         origins = [f"http://{host}:{port}" for host in ("127.0.0.1", "localhost")]
-        if self.headers.get("Origin") not in origins or self.headers.get_content_type() != "application/json":
+        origin = self.headers.get("Origin")
+        if (origin not in origins or origin != "http://" + self.headers.get("Host", "")
+                or self.headers.get_content_type() != "application/json"):
             return self.json(403, {"code": "invalid_origin", "error": "Open TrafficLens on localhost and submit a JSON request from its own page."})
-        status = workflow_status()
-        if not status["ai"]:
-            return self.json(503, {"error": status["reason"], "code": "workflow_unavailable"})
+        if self.path != "/api/landmark":
+            status = workflow_status()
+            if not status["ai"]:
+                return self.json(503, {"error": status["reason"], "code": "workflow_unavailable"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 24000:
@@ -216,6 +219,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
         except (TypeError, ValueError, RecursionError):
             return self.json(400, {"code": "invalid_request", "error": "Provide a JSON planning request."})
+        if self.path == "/api/landmark":
+            question = request.get("question")
+            context = request.get("place_context")
+            if not isinstance(question, str) or not 0 < len(question.strip()) <= 4000:
+                return self.json(400, {"code": "invalid_request", "error": "Enter a question of up to 4,000 characters."})
+            if context is not None and not isinstance(context, dict):
+                return self.json(400, {"code": "invalid_request", "error": "Place context must be an object."})
+            from landmarks import landmark_turn
+            return self.json(200, landmark_turn(question.strip(), context))
         if self.path == "/api/analyze" and self.headers.get("Accept") == NDJSON:
             return self.stream_analysis(request)
         code, outcome = self.analysis_response(lambda: self.server.analyze(request))

@@ -10,6 +10,9 @@ for (const file of ['network.js','model-parameters.js','model.js','planning.js']
 vm.runInContext(`
   const catalogue = {streetIds:Object.keys(SEGMENTS).filter(id => id.startsWith('street:'))};
   const plan = text => offlinePlan(text,catalogue);
+  const lookup = 'Which roads are near a landmark?';
+  assert.match(plan(lookup).answer,/localhost/i);
+  assert.match(offlinePlan(lookup,{...catalogue,landmarkLookup:true}).answer,/which (?:named )?(?:place|landmark)/i);
   const alor = 'block:182295691-0', whole = 'street:Jalan Alor';
   const event = 'Could we use Jalan Alor for a marathon on Saturday midday?';
   const reply = (question, answer) => question + '\\nReviewer: Please clarify.\\nPlanner: ' + answer;

@@ -15,6 +15,7 @@ from langgraph.types import Command, interrupt
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, ConfigDict, Field
 from demand_profiles import CLOCK, DAY_TYPE, TIME_OF_DAY, Period, timing
+from landmarks import EDIT, EVENT, TRAFFIC, landmark_turn, remembered_place
 from kl_catalog import NODE_ID, SEGMENT_ID, SOURCE as KL_SOURCE, city_names, explicit_city_closure, load_city_catalog, resolve_city
 
 from district_catalog import (
@@ -109,6 +110,7 @@ class State(TypedDict, total=False):
     evidence: dict
     primary_evidence: dict
     block_options: list[dict]
+    previous_place: dict
 
 
 class RunContext(TypedDict):
@@ -216,6 +218,7 @@ async def interpret(state, runtime: Runtime[RunContext]):
         {
             "conversation": state["turns"], "block_presets": {} if city else presets,
             "resolved_period": profile, "previous_proposal": prior,
+            "previous_place": state.get("previous_place"),
         },
     )
     return {"draft": proposal.model_copy(update=updates).model_dump()}
@@ -320,6 +323,13 @@ def requested_extent(proposal, turns):
 def validate_proposal(state):
     turns = [turn["text"] for turn in state["turns"] if turn["role"] == "planner"]
     draft, problem = verify_request(Proposal.model_validate(state["draft"]), turns)
+    previous = state.get("previous_place")
+    # A bare follow-up about a landmark may arrive with a model-invented edit.
+    # Only the planner's words can authorize a scenario or supply its parameters.
+    if (previous and draft.topic == "simulate"
+            and not any(EDIT.search(t) or EVENT.search(t) or TRAFFIC.search(t) for t in turns)):
+        draft = draft.model_copy(update={"topic": "place", "place": draft.place or previous["name"]})
+        problem = None
     _, requested_window = timing("\n".join(turns))
     if state.get("catalog") == "kl":
         return validate_city_proposal(draft, turns, problem, requested_window)
@@ -360,6 +370,9 @@ async def review_data(state, runtime: Runtime[RunContext]):
     problem = state["clarification"]
     stage(runtime, "intent", "done")
     stage(runtime, "data", "running")
+    if state["draft"]["topic"] == "place" and state["answer"] and not problem:
+        stage(runtime, "data", "done")
+        return {}
     try:
         review = await openai_output(
             DataDecision,
@@ -683,6 +696,15 @@ async def advance(request, emit=None):
         thread_id = uuid4().hex
     elif not isinstance(thread_id, str) or thread_id not in LOCKS:
         raise LookupError("This session has expired. Start a new analysis.")
+    if action == "analyze":
+        text = question(request)
+        lookup = landmark_turn(text, request.get("place_context"))
+        if "answer" in lookup:
+            if emit:
+                emit({"stage": "intent", "status": "done"})
+                emit({"stage": "data", "status": "done"})
+            return {"thread_id": thread_id, "question": text, **lookup}
+        text = lookup.get("planning_question", text)
     config = {"configurable": {"thread_id": thread_id}}
 
     async with LOCKS.setdefault(thread_id, asyncio.Lock()):
@@ -693,7 +715,8 @@ async def advance(request, emit=None):
             step = {
                 "action": action,
                 "catalog": catalog,
-                "turns": [{"role": "planner", "text": question(request)}],
+                "turns": [{"role": "planner", "text": text}],
+                "previous_place": remembered_place(request.get("place_context")) or {},
             }
         elif action == "manual":
             raw = ScenarioSpec.model_validate(request.get("spec"))
@@ -758,7 +781,13 @@ def completed(thread_id, state):
         turn["text"] for turn in state.get("turns", []) if turn["role"] == "planner"
     )
     if state.get("answer"):
-        return {"thread_id": thread_id, "question": question_text, "answer": state["answer"]}
+        response = {"thread_id": thread_id, "question": question_text, "answer": state["answer"]}
+        draft = state.get("draft", {})
+        if draft.get("topic") == "place" and draft.get("place"):
+            lookup = landmark_turn(draft["place"])
+            if "place_context" in lookup:
+                response.update(place_context=lookup["place_context"], nearby_roads=lookup["nearby_roads"])
+        return response
     return {
         "thread_id": thread_id,
         "question": question_text,

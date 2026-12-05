@@ -14,4 +14,17 @@ The assignment interprets numeric mapped speed limits as proxies for free-flow s
 
 The landmark lookup in places.json contains 516 named OSM nodes and ways of selected civic, transport, hospitality, retail and visitor categories inside the same DOSM boundary. Each row stores its OSM feature ID. Distances are measured from the point or bounding-box centre to nearby in-boundary named road geometry (up to three roads within 250 metres). They are not entrance or pedestrian-routing distances. Rebuild using tools/prepare_places.py and the source tile cache.
 
-The browser and server use the same traffic solver and parameter register in model-parameters.js. Its four hourly demand profiles, effective per-lane capacities and missing-speed defaults are demo assumptions. The traditional BPR volume–delay function supplies the relationship between traffic volume, capacity and travel time, using α = 0.15 and β = 4. Calibrating it for Bukit Bintang would require local observations. [FHWA Multiresolution Modeling for Traffic Analysis guidebook, p. 53](https://www.fhwa.dot.gov/publications/research/operations/22055/22055.pdf#page=63)
+The browser and server use the same traffic solver and parameter register in model-parameters.js. Its seven hourly demand profiles, effective per-lane capacities and missing-speed defaults are demo assumptions. The traditional BPR volume–delay function supplies the relationship between traffic volume, capacity and running time, using α = 0.15 and β = 4. Calibrating it for Bukit Bintang would require local observations. [FHWA Multiresolution Modeling for Traffic Analysis guidebook, p. 53](https://www.fhwa.dot.gov/publications/research/operations/22055/22055.pdf#page=63)
+
+### Measured approach waits
+
+The optional `controlDelayObservations` array in `model-parameters.js` ships empty. To use a field survey, enter one row per catalogue, period and directed approach. The solver checks the segment and both endpoints against the active catalogue and rejects duplicate records for the same approach and period.
+
+| Field | Survey input |
+| --- | --- |
+| `catalog`, `period` | Use `p120` for the district or `kl` for the city catalogue. Use a period key from the parameter register that represents the survey window. |
+| `linkId`, `from`, `to` | Exact segment ID and endpoint node IDs as strings, in driving order. The observed control is at the `to` node. |
+| `secondsPerVehicle` | Mean additional wait attributable to the downstream control, in seconds per arriving vehicle. Include vehicles served without a wait in the denominator. Use timing components that are distinct from running time. |
+| `source`, `observedWindow` | Identify the survey or data release and its timing method. Record the representative dates, day type, local time window and timezone. Keep the sample size and station description with the survey record. |
+
+Both baseline and intervention assignments add the registered wait to the volume-dependent running time whenever a vehicle uses that approach. A closure removes its directed arcs. An observed zero and a missing survey both add zero minutes, and only the observed zero counts toward survey coverage. The wait stays fixed as demand or signal conditions change. The model therefore needs independent validation against observed journeys for a proposed diversion. Whole-journey times belong in that validation.

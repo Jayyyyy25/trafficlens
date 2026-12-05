@@ -4,7 +4,7 @@ importScripts('network.js' + self.location.search, 'model-parameters.js', 'model
 
 self.onmessage = ({data}) => {
   try {
-    const {spec, trips, targetIds, links, base, after, study} = simulate(data, progress => {
+    const {spec, trips, targetIds, links, base, after, study, affectedDrivers, baselineTraffic} = simulate(data, progress => {
       self.postMessage({progress});
     });
     const linkFlows = [];
@@ -12,7 +12,7 @@ self.onmessage = ({data}) => {
       if (link.before || link.after) linkFlows.push([link.id, link.before, link.after]);
     }
     self.postMessage({result: {
-      spec, trips, targetIds, linkFlows, study,
+      spec, trips, targetIds, linkFlows, study, affectedDrivers, baselineTraffic,
       base: assignmentSummary(base), after: assignmentSummary(after),
     }});
   } catch (error) {

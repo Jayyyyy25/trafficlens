@@ -112,6 +112,9 @@ populateScopes();
 let result, sourceQuestion = '',
   conversation = '',
   pendingClarification = null,
+  placeContext = null,
+  landmarkLookup = false,
+  viewedRoad = '',
   resultThread = null,
   busy = false,
   ai = false,
@@ -126,13 +129,59 @@ let showingResult = false,
   sampleResult;
 inspectOptions();
 
-function turn(kind, message) {
+function turn(kind, message, place = null, roads = []) {
   const p = document.createElement('p');
   p.className = 'turn ' + kind;
   p.textContent = message;
+  if (place) addRoadLinks(p, message, place, roads);
   $('messages').append(p);
   $('welcome').hidden = true;
   $('thread').scrollTop = $('thread').scrollHeight;
+}
+
+function addRoadLinks(p, message, place, roads) {
+  const names = [...new Set([place.street, ...roads])].filter(name => name && streetsByName.has(streetKey(name)));
+  if (!names.length) return;
+  const buttonFor = name => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'chat-road';
+    button.textContent = name;
+    button.setAttribute('aria-label', 'Show ' + name + ' on the map');
+    button.onclick = () => {
+      if (busy) return;
+      if (!pendingClarification && !conversation) {
+        const active = placeContext?.place_id === place.place_id ? placeContext : {place_id: place.place_id};
+        clearFollowup({...active, street: name});
+        if (active.pending_action && !$('question').value.trim()) {
+          $('question').value = name;
+          $('question').focus();
+        }
+      }
+      viewedRoad = streetsByName.get(streetKey(name));
+      closeDraft();
+      networkMap.fit(NETWORK.targets[viewedRoad]);
+      $('feedback').textContent = 'Map focused on ' + name + '.';
+    };
+    return button;
+  };
+  // Keep road names in their original sentences, including distance and frontage evidence.
+  const mentions = names.map(name => ({name, at: message.indexOf(name)}))
+    .filter(({at}) => at >= 0).sort((a,b) => a.at - b.at || b.name.length - a.name.length);
+  p.replaceChildren();
+  let offset = 0;
+  for (const {name, at} of mentions) {
+    if (at < offset) continue;
+    p.append(message.slice(offset, at), buttonFor(name));
+    offset = at + name.length;
+  }
+  p.append(message.slice(offset));
+  const extra = roads.filter(name => names.includes(name) && !message.includes(name));
+  if (extra.length) {
+    p.append('\nNearby roads include ');
+    extra.forEach((name, i) => p.append(i ? ', ' : '', buttonFor(name)));
+    p.append('.');
+  }
 }
 
 const trailLabels = {
@@ -207,19 +256,22 @@ function showBlockOptions(options = []) {
   $('thread').scrollTop = $('thread').scrollHeight;
 }
 
-function clearFollowup() {
+function clearFollowup(place = null) {
   conversation = '';
   pendingClarification = null;
+  placeContext = place;
+  viewedRoad = '';
   $('block-options')?.remove();
-  $('cancelReply').hidden = true;
-  $('question').placeholder = 'Describe a street change…';
-  $('promptLabel').textContent = 'Planning question';
+  $('cancelReply').hidden = !place;
+  $('question').placeholder = place?.pending_action ? 'Choose a nearby road…'
+    : place ? 'Ask about this place or describe a change…' : 'Describe a street change…';
+  $('promptLabel').textContent = place ? 'Follow up about this place' : 'Planning question';
 }
 
 function setBusy(value) {
   busy = value;
   for (const id of ['question', 'interpret', 'run', 'roadsearch', 'value', 'alternative-value', 'segment', 'change', 'period', 'clear', 'suggest', 'revise', 'fresh', 'sample', 'previewHere', 'cancelReply', 'compare', 'alternative', 'earlier-trips', 'report-followup', 'ask-reporter']) $(id).disabled = value;
-  document.querySelectorAll('#examples button').forEach(b => b.disabled = value);
+  document.querySelectorAll('#examples button, .chat-road').forEach(b => b.disabled = value);
   $('composer').setAttribute('aria-busy', String(value));
 }
 
@@ -278,6 +330,7 @@ function actionLabel(spec) {
 }
 function openDraft(id, analyzed = null) {
   if (busy || !Object.hasOwn(SEGMENTS, id)) return;
+  if (placeContext) clearFollowup();
   customDemand = analyzed?.tripCount ? {period: analyzed.period, trips: analyzed.tripCount} : null;
   $('roadsearch').value = SEGMENTS[id][0];
   populateScopes(id, analyzed);
@@ -371,6 +424,7 @@ const modeReady = location.protocol.startsWith('http') ?
   fetch('/api/status').then(r => r.json()).then(s => {
     if (s.city_catalog) $('catalog-switch').hidden = false;
     ai = s.ai === true;
+    landmarkLookup = s.landmark_lookup === true;
     $('mode').textContent = ai ? 'LangGraph · OpenAI analysis' : 'Local analysis'
   }).catch(() => {}) :
   Promise.resolve();
@@ -444,6 +498,17 @@ function hydrateOutcome(outcome) {
   return outcome;
 }
 
+async function localLandmark(question) {
+  const response = await fetch('/api/landmark', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({question, place_context: placeContext})
+  });
+  const outcome = await response.json();
+  if (!response.ok) throw Error(outcome.error || 'The map lookup could not finish.');
+  return outcome;
+}
+
 $('composer').onsubmit = async event => {
   event.preventDefault();
   if (busy) return;
@@ -452,11 +517,12 @@ $('composer').onsubmit = async event => {
     $('question').focus();
     return
   }
-  const q = conversation ? conversation + '\nPlanner: ' + text : text;
+  let q = conversation ? conversation + '\nPlanner: ' + text : text;
   if (q.length > 4000) {
     $('feedback').textContent = 'Start a new question summarizing the intended scenario.';
     return
   }
+  viewedRoad = '';
   closeDraft();
   $('block-options')?.remove();
   turn('user', text);
@@ -470,15 +536,18 @@ $('composer').onsubmit = async event => {
     if (ai) {
       outcome = await requestWorkflow(pendingClarification
         ? {action: 'resume', ...pendingClarification, question: text}
-        : {action: 'analyze', question: text});
+        : {action: 'analyze', question: text, place_context: placeContext});
     } else {
-      outcome = offlinePlan(q, {streetIds});
+      const lookup = landmarkLookup && !conversation ? await localLandmark(text) : {};
+      q = lookup.planning_question || q;
+      outcome = lookup.answer ? lookup : offlinePlan(q, {streetIds, landmarkLookup});
       if (outcome.spec) {
         updateTrail({stage:'intent',status:'done'});
         outcome = {result: await localSimulation(outcome.spec)};
       }
     }
     if (outcome.clarification) {
+      placeContext = null;
       updateTrail({stage:'intent',status:'warning'});
       if (ai) {
         pendingClarification = {thread_id: outcome.thread_id, interrupt_id: outcome.interrupt_id};
@@ -493,8 +562,8 @@ $('composer').onsubmit = async event => {
       $('feedback').textContent = showingResult ? 'The map still shows the previous run.' : 'Awaiting your clarification.';
     } else if (outcome.answer) {
       updateTrail({stage:'intent',status:'done'});
-      turn('assistant', outcome.answer);
-      clearFollowup();
+      clearFollowup(outcome.place_context);
+      turn('assistant', outcome.answer, placeContext, outcome.nearby_roads);
       $('feedback').textContent = 'Planning question answered.';
     } else if (outcome.result) {
       applyResult(outcome.result, outcome.question || q, {workflow: outcome});
@@ -521,6 +590,7 @@ $('preview').onsubmit = async event => {
   event.preventDefault();
   if (busy || !$('segment').value) return;
   const spec = readSpec();
+  clearFollowup();
   beginTrail();
   setBusy(true);
   $('feedback').textContent = 'Running the selected scenario…';
@@ -532,7 +602,6 @@ $('preview').onsubmit = async event => {
       : {result: await localSimulation(spec)};
     turn('event', 'Selected on map · ' + SEGMENTS[spec.segment][0]);
     applyResult(outcome.result, '', {workflow: outcome});
-    clearFollowup();
     $('feedback').textContent = 'Scenario complete.';
   } catch (error) {
     failTrail();
@@ -565,7 +634,7 @@ $('inspect').onchange = () => inspect($('inspect').value);
 $('previewHere').onclick = () => openDraft(inspected);
 function drawMap() {
   const draft = currentScope(), current = showingResult && !draft.segment ? result : null;
-  const ids = draft.segment ? selectedLinks(draft) : current?.targetIds || [];
+  const ids = draft.segment ? selectedLinks(draft) : current?.targetIds || NETWORK.targets[viewedRoad] || [];
   networkMap.update(current, ids, layer, current ? inspected : '');
   $('legend').innerHTML = layer === 'Impact'
     ? '<b>Volume change · veh/h</b><i style="color:#c45c17"></i>Increase <i style="color:#3773a5;border-top-style:dashed"></i>Decrease'
@@ -665,6 +734,9 @@ function render() {
     'Scenario · ' + describeRun(after),
     'Time and distance cover served trips. Convergence measures numerical fit.'
   ];
+  if (result.affectedDrivers) {
+    auditLines.push('Affected drivers · Baseline route shares count each trip once across all changed segments. The delay compares the quickest modeled times before and after for the same reachable trips, weighted by baseline use. The solver checks convergence across the network. Trips that lose their route are counted separately.');
+  }
   for (const [key,label,unit] of [['speed','Free-flow speed','km/h'],['capacity','Directional capacity','veh/h']]) {
     const before = [], scenario = [];
     for (const link of targets) for (const direction of link.oneway ? ['forward'] : ['forward','backward']) {
@@ -699,6 +771,7 @@ function showBriefing(briefing) {
   }));
   currentBrief = compactBrief(briefing);
   const {headline, items, assumptions} = currentBrief;
+  $('report-headline').hidden = !headline;
   const blocks = [[$('report-headline'), headline]];
   $('findings').replaceChildren();
   for (const [label, text] of items) {
@@ -999,6 +1072,7 @@ $('examples').append(districtPractice);
 
 $('cancelReply').onclick = () => {
   clearFollowup();
+  drawMap();
   $('question').value = '';
   $('feedback').textContent = 'Ready for a new planning question.';
   $('question').focus()
@@ -1018,10 +1092,12 @@ for (const button of document.querySelectorAll('[data-topic]')) {
       case 'demand':
         answer = fmt(trips) + ' requested synthetic car trips from ' + fmt(result.study?.zoneCount ?? NETWORK.meta.zoneCount) + ' origins for ' + PERIODS[spec.period][0].toLowerCase() + '. The baseline serves ' + fmt(base.servedTrips,2) + ' trips and the scenario serves ' + fmt(after.servedTrips,2) + '.';
         break;
-      case 'time':
-        answer = 'Total modeled travel time changes from ' + fmt(base.minutes / 60, 2) + ' to ' + fmt(after.minutes / 60, 2) + ' vehicle-hours across served trips.';
-        if (meanSeconds(base) != null && meanSeconds(after) != null) answer += ' The average completed trip changes by ' + signed(meanSeconds(after) - meanSeconds(base),2) + ' seconds.';
+      case 'time': {
+        const evidence = briefingEvidence(result);
+        answer = [evidence.solver, evidence.affected_drivers, evidence.travel_time,
+          evidence.accessibility, evidence.baseline_conditions].filter(Boolean).join(' ');
         break;
+      }
       case 'shift': {
         const top = links.reduce((best, l) => l.delta > best.delta ? l : best);
         answer = top.delta >= .5 ? top.name + ' (' + limits(top) + ') gains ' + fmt(top.delta) + ' vehicles per hour.' : 'No mapped segment gains at least 0.5 vehicles per hour.';

@@ -7,6 +7,154 @@ const root=path.resolve(__dirname,'..'), context=vm.createContext({console,asser
 for(const file of ['network.js','model-parameters.js','model.js','reporter.js','planning.js','examples.js']){
   vm.runInContext(fs.readFileSync(path.join(root,file),'utf8'),context,{filename:file});
 }
+// A one-minute two-way main road and a two-minute one-way bypass, each at 500 veh/h.
+const approachNetwork = {
+  catalog:{main:['Main road'],bypass:['Bypass']}, targets:{main:['sd'],bypass:['su','ud']},
+  zones:['s'],destinations:['d'],busEligible:[],
+  links:[['sd','s','d',false],['su','s','u',true],['ud','u','d',true]]
+    .map(([id,a,b,oneway])=>({id,a,b,oneway,meters:500,taggedSpeed:30,roadClass:'default'}))
+};
+const observation = {
+  catalog:'p120',period:'night',linkId:'sd',from:'s',to:'d',secondsPerVehicle:30,
+  source:'Synthetic unit-test stop survey',observedWindow:'Test night, 21:00–22:00 MYT'
+};
+const parameterSource=fs.readFileSync(path.join(root,'model-parameters.js'),'utf8');
+const modelSource=fs.readFileSync(path.join(root,'model.js'),'utf8');
+function approachContext(observations, catalogName='p120') {
+  const fixture=vm.createContext({NETWORK:{...approachNetwork,catalogName},observations,assert});
+  vm.runInContext(parameterSource,fixture);
+  vm.runInContext('MODEL_PARAMETERS.controlDelayObservations=observations',fixture);
+  vm.runInContext(modelSource,fixture);
+  return fixture;
+}
+const delayed=approachContext([
+  observation, {...observation,period:'pm',secondsPerVehicle:90},
+  {...observation,period:'pm',from:'d',to:'s',secondsPerVehicle:0},
+  {...observation,catalog:'kl',secondsPerVehicle:200}
+]);
+vm.runInContext(`(() => {
+  const spec={segment:'main',change:'closure',period:'night',tripCount:500};
+  const run=simulate(spec);
+  const near=(a,b)=>assert(Math.abs(a-b)<1e-7, a+' should equal '+b);
+  near(run.base.minutes/500,1.65);
+  near(run.after.minutes/500,2.3);
+  near(run.affectedDrivers.completedTrips,500);
+  near(run.affectedDrivers.meanChangeSeconds,39);
+  near(run.baselineTraffic.speedKph,30/1.65);
+  near(run.baselineTraffic.freeFlowSpeedKph,30);
+  near(run.baselineTraffic.maxVolumeCapacity,1);
+  assert.equal(run.baselineTraffic.observedApproaches,1);
+  const bypassClosure=simulate({...spec,segment:'bypass'});
+  near(bypassClosure.after.minutes/500,1.65);
+
+  const pm=simulate({...spec,period:'pm'});
+  near(pm.base.volumes.sd,0);
+  near(pm.base.minutes/500,2.3);
+  near(pm.affectedDrivers.completedTrips,0);
+  assert.equal(pm.baselineTraffic.observedApproaches,2);
+  assert.equal(pm.baselineTraffic.maxVolumeCapacity,0);
+  assert.equal(pm.baselineTraffic.speedKph,null);
+  assert.equal(pm.baselineTraffic.freeFlowSpeedKph,null);
+  near(simulate(spec).base.minutes/500,1.65);
+  assert(!graph(spec).some(a=>a.id==='sd'));
+
+  const arcs=graph(null,undefined,undefined,'night');
+  const [forward,backward]=arcs;
+  near(forward.free,1);
+  near(forward.controlDelayMinutes,0.5);
+  assert.equal(backward.controlDelayObservation,null);
+  near(arcTravelMinutes(backward,0),1);
+  near(arcTravelMinutes(forward,1000),3.9);
+  const origins=['s'],destinations=['u','d'];
+  assert.deepEqual(demand('night',arcs,500,nodeIndex,origins,destinations),
+    demand('night',graph(),500,nodeIndex,origins,destinations));
+
+  const split=simulate({...spec,tripCount:1000});
+  assert(split.base.volumes.sd>500 && split.base.volumes.sd<1000);
+  const atFlow=arcs.map((arc,i)=>arcTravelMinutes(arc,split.base.flow[i]));
+  near(atFlow[0],atFlow[2]+atFlow[3]);
+  near(split.base.minutes/1000,atFlow[0]);
+})()`,delayed);
+const cityApproach=approachContext([observation,{...observation,catalog:'kl',secondsPerVehicle:120}],'kl');
+assert.equal(vm.runInContext("graph(null,undefined,undefined,'night')[0].controlDelayMinutes",cityApproach),2);
+for (const bad of [
+  null, {...observation,linkId:'missing'}, {...observation,to:'u'}, {...observation,linkId:'su',from:'u',to:'s'},
+  {...observation,catalog:'other'}, {...observation,period:'lunch'}, {...observation,period:['night']}, {...observation,source:'  '},
+  {...observation,observedWindow:''}, {...observation,secondsPerVehicle:-1},
+  {...observation,secondsPerVehicle:null}, {...observation,secondsPerVehicle:'30'}, {...observation,secondsPerVehicle:Infinity}
+]) assert.throws(()=>approachContext([bad]),/control delay/i);
+assert.throws(()=>approachContext([observation,observation]),/duplicate.*control delay/i);
+assert.throws(()=>approachContext({}),/control delay/i);
+// Two equal two-minute routes each carry half the baseline demand. The closure
+// removes two consecutive links on the first route, both used by the same trips.
+const corridor = vm.createContext({
+  NETWORK: {
+    catalog: {corridor:['Corridor'], last:['Last link'], empty:['Unused link']},
+    targets: {corridor:['su','ud'],last:['ud','sd'],empty:['unused']},
+    zones:['s'],destinations:['d'],busEligible:[],
+    links: [['su','s','u',500],['ud','u','d',500],['sd','s','d',1000],['unused','u','x',50]]
+      .map(([id,a,b,meters])=>({id,a,b,meters,oneway:true,taggedSpeed:30,roadClass:'default'}))
+  },assert
+});
+for(const file of ['model-parameters.js','model.js','reporter.js']){
+  vm.runInContext(fs.readFileSync(path.join(root,file),'utf8'),corridor,{filename:file});
+}
+vm.runInContext(`(() => {
+  const spec = {segment:'corridor',period:'night',tripCount:1000,change:'closure'};
+  const run = simulate(spec);
+  assert.ok(run.affectedDrivers, 'Closures must report delay for their baseline road users');
+  assert(Math.abs(run.affectedDrivers.completedTrips-500) < 0.001);
+  assert(Math.abs(run.affectedDrivers.meanChangeSeconds-270) < 0.001);
+  assert(Math.abs(run.affectedDrivers.p90ChangeSeconds-270) < 0.001);
+  assert.equal(run.affectedDrivers.unreachableTrips,0);
+  const lost = simulate({...spec,segment:'last'});
+  assert.equal(lost.affectedDrivers.completedTrips,0);
+  assert.equal(lost.affectedDrivers.meanChangeSeconds,null);
+  assert.equal(lost.affectedDrivers.p90ChangeSeconds,null);
+  assert(Math.abs(lost.affectedDrivers.unreachableTrips-1000) < 0.001);
+  const unused = simulate({...spec,segment:'empty'});
+  assert.equal(unused.affectedDrivers.completedTrips,0);
+  assert.equal(unused.affectedDrivers.unreachableTrips,0);
+  assert.equal(unused.affectedDrivers.meanChangeSeconds,null);
+  const noChange = simulate({...spec,change:'speed',value:50});
+  assert.equal(noChange.affectedDrivers.completedTrips,0);
+  assert.equal(noChange.affectedDrivers.meanChangeSeconds,null);
+  const evidence = briefingEvidence(run);
+  assert(evidence.affected_drivers.includes('90%'));
+  // The delayed tail uses fractional trip weights. Trips with no route are counted separately.
+  const destinations = ['d1','d2','d3','lost'];
+  const weights = [8.8,1,0.2,90];
+  const paired = affectedDriverDelay(
+    destinations.map((d,i)=>({o:'s',d,trips:weights[i]})),
+    destinations.map(()=>({u:0})), new Map(['s',...destinations].map((n,i)=>[n,i])),
+    [1,1,1,1], {minutes:[1,1,1,1],steps:[],initialTrees:new Map([[0,[-1,0,1,2,3]]])},
+    {minutes:[2,4,11,Infinity]}
+  );
+  assert.equal(paired.p90ChangeSeconds,180);
+  assert.equal(paired.unreachableTrips,90);
+  const conditions = briefingEvidence({...run, baselineTraffic: {
+    speedKph:49.999, freeFlowSpeedKph:50, maxVolumeCapacity:0.071, observedApproaches:0
+  }}).baseline_conditions;
+  assert(conditions && conditions.includes('50 km/h'), 'Result must show modeled baseline road speed');
+  assert.match(conditions,/7%/);
+  assert.match(conditions,/no measured junction waits/i);
+  assert.match(conditions,/queue/i);
+  assert.match(briefingEvidence({...run, baselineTraffic: {
+    speedKph:null, freeFlowSpeedKph:null, maxVolumeCapacity:0, observedApproaches:2
+  }}).baseline_conditions,/2 directed approaches/);
+  assert(orderedFindings({baseline_conditions:conditions}).includes('baseline_conditions'));
+  for(const briefing of [{}, {headline:'Travel time increases slightly.',findings:[{evidence_id:'target'}]}]){
+    const card = compactBrief({evidence:{...evidence, baseline_conditions:conditions},...briefing});
+    assert(card.items.some(([label,text])=>label==='Estimate limits' && text===conditions));
+    assert.match(card.headline,/real-world delay.*unverified/i);
+    assert(!card.headline.includes('slightly'), 'A district-wide characterization must not headline the affected-driver result');
+    assert(card.items.some(([,text])=>text===evidence.affected_drivers && text.includes('270')));
+    assert(card.items.some(([,text])=>text===evidence.mean_delay));
+  }
+  assert.match(briefingEvidence(lost).affected_drivers,/loses its route/);
+  assert.match(briefingEvidence(unused).affected_drivers,/No modeled baseline trips/);
+  assert(!briefingEvidence({...run,after:{...run.after,gap:1}}).affected_drivers);
+})()`, corridor);
 const checks=vm.runInContext(`(()=>{
   const cases=PRACTICE_CASES.filter(t=>t.spec), snapshots={};
   const streetIds=Object.keys(SEGMENTS).filter(k=>k.startsWith('street:'));
@@ -147,7 +295,19 @@ const checks=vm.runInContext(`(()=>{
   assert.throws(()=>simulate({...spec,tripCount:0}),/positive whole number/);
   assert.throws(()=>simulate({...spec,tripCount:1.5}),/positive whole number/);
   const closure=simulate({...spec,change:'closure',value:undefined});
+  assert(Math.abs(closure.baselineTraffic.speedKph-50)<0.001);
+  assert(Math.abs(closure.baselineTraffic.freeFlowSpeedKph-50)<0.001);
+  assert(Math.abs(closure.baselineTraffic.maxVolumeCapacity-0.0708)<0.0001);
+  assert.equal(closure.baselineTraffic.observedApproaches,0);
   assert(closure.after.unservedTrips>0);
+  const affected=closure.affectedDrivers;
+  assert(Math.abs(affected.meanChangeSeconds-59.28)<0.1);
+  assert(Math.abs(affected.completedTrips-311)<1);
+  assert(Math.abs(affected.unreachableTrips-23.6)<0.1);
+  const atNight=simulate({...closure.spec,period:'night'});
+  assert(Math.abs(atNight.affectedDrivers.meanChangeSeconds-61.90)<0.1);
+  assert(Math.abs(atNight.affectedDrivers.completedTrips-127)<1);
+  assert(Math.abs(atNight.affectedDrivers.unreachableTrips-10.4)<0.1);
   const accessBrief=briefingEvidence(closure,alternative);
   assert(!accessBrief.recommendation);
   assert.match(accessBrief.accessibility,/lose a connected route/);

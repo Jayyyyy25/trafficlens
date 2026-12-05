@@ -15,6 +15,7 @@ const MODEL_PARAMETERS = {
     "living_street": [15, 500], "default": [30, 500]
   },
   "bpr": {"alpha": 0.15, "beta": 4},
+  "controlDelayObservations": [],
   "rules": {
     "baseline": "The baseline assigns synthetic trips to the existing driving network.",
     "closure": "Cars must avoid the closed segments. Trips that lose their only connected route are counted separately.",

@@ -139,6 +139,71 @@ class PlanningWorkflowTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(workflow, "GRAPH", workflow.build_graph()))
         self.enterContext(patch.object(workflow, "LOCKS", {}))
 
+    async def test_pavilion_frontage_nearby_roads_and_explicit_edit(self):
+        async def model(schema, _, data):
+            if schema is workflow.Proposal:
+                # An informational lookup must still work if the model guesses a scenario.
+                grounded = "Jalan Bukit Bintang" in data["conversation"][-1]["text"]
+                return proposal(street="Jalan Bukit Bintang" if grounded else "",
+                                place="" if grounded else "Pavilion Mall", period="unclear")
+            if schema is workflow.DataDecision:
+                return schema(decision="use_evidence", question="")
+            raise AssertionError(schema)
+
+        with patch.object(workflow, "openai_output", side_effect=model):
+            front = await workflow.advance({"question": "i wanna know about the road in front of pavilion mall"})
+            self.assertIn("Jalan Bukit Bintang", front.get("answer", ""))
+            self.assertEqual(front["place_context"]["street"], "Jalan Bukit Bintang")
+            nearby = await workflow.advance({"question": "let me know what roads available",
+                                             "place_context": front["place_context"]})
+            self.assertEqual(set(nearby["nearby_roads"]), {"Jalan Raja Chulan", "Jalan Conlay", "Jalan Bukit Bintang"})
+            self.assertNotIn("545", nearby["answer"])
+            self.assertNotIn("interrupt_id", nearby)
+            closure = await workflow.advance({"question": "close that road", "place_context": front["place_context"]})
+            self.assertIn("time", closure["clarification"].lower())
+
+    async def test_landmark_switch_and_unknown_frontage(self):
+        with patch.object(workflow, "openai_output", side_effect=ValueError("model unavailable")):
+            first = await workflow.advance({"question": "Which roads are near Pavilion KL?"})
+            second = await workflow.advance({"question": "What road is in front of Pavilion Hotel?",
+                                             "place_context": first["place_context"]})
+            self.assertIn("Pavilion Hotel", second["answer"])
+            self.assertIn("entrance", second["answer"])
+            self.assertEqual(second["place_context"]["street"], "")
+            ambiguous = await workflow.advance({"question": "close that road", "place_context": second["place_context"]})
+            self.assertNotIn("result", ambiguous)
+            self.assertIn("Which", ambiguous["answer"])
+
+    def test_ambiguous_road_selection_keeps_the_requested_edit(self):
+        from landmarks import landmark_turn
+        area = landmark_turn("What roads are near Suria KLCC?")
+        choose = landmark_turn("Close that road", area["place_context"])
+        reply = landmark_turn("Use Jalan Ampang on Saturday at 11pm please", choose["place_context"])
+        self.assertIn("Close Jalan Ampang", reply.get("planning_question", ""))
+        self.assertIn("11pm", reply["planning_question"])
+        info = landmark_turn("Is Jalan Ampang closed?", choose["place_context"])
+        self.assertNotIn("planning_question", info)
+
+    async def test_conversational_place_reference_cannot_invent_a_closure(self):
+        with patch.object(workflow, "openai_output", side_effect=[
+            proposal(place="Pavilion Kuala Lumpur", street=""),
+            workflow.DataDecision(decision="ask_planner", question="Which road should I close?"),
+        ]):
+            place = await workflow.advance({"question": "Which roads are near Pavilion KL?"})
+            followup = await workflow.advance({"question": "And on the other side?",
+                                               "place_context": place["place_context"]})
+            self.assertIn("Jalan Conlay", followup.get("answer", ""))
+            self.assertNotIn("interrupt_id", followup)
+
+    async def test_district_list_is_searchable_without_a_transcript_dump(self):
+        with patch.object(workflow, "openai_output", side_effect=[
+            proposal(topic="roads", street=""), workflow.DataDecision(decision="use_evidence", question="")
+        ]):
+            answer = await workflow.advance({"question": "What roads are available across the district?"})
+            self.assertIn("545", answer["answer"])
+            self.assertIn("search", answer["answer"].lower())
+            self.assertLess(len(answer["answer"]), 400)
+
     async def test_city_block_clarification_and_weekend_morning(self):
         street = "Jalan Bukit Bintang"
         cross = "Jalan Imbi"

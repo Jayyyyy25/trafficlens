@@ -57,11 +57,14 @@ OpenStreetMap supplies road geometry, and DOSM provides the district boundary. O
 
 The model reports demand that loses a connected route separately. Mean travel time covers completed trips. A drop in total vehicle-hours can accompany a loss of access. Segment flows count vehicles traversing each segment, so adding the flows on a street can count one trip several times. See [geographic sources and reproduction instructions](data/SOURCES.md).
 
+For a road closure, **Affected drivers** shows the mean and 90th percentile of the time change for trips that used the closed road and still have a route. Each trip is weighted by its share of baseline traffic on the affected paths. **Estimate limits** shows the selected roads’ modeled baseline speed, assumed free-flow speed, highest directional flow-to-capacity ratio, and coverage of measured junction waits. The bundled Imbi scenario has synthetic demand and no measured waits. [Check individual Imbi journeys against observed travel times](docs/journey-validation.md) or [configure measured junction waits](data/SOURCES.md#measured-approach-waits).
+
 ## Verify
 
 ```sh
 node tools/test.cjs
 node tools/test_offline.cjs
+node tools/test_journeys.cjs
 .venv/bin/python -m unittest discover -s tools -p 'test_*.py'
 ```
 

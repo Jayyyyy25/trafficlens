@@ -69,7 +69,9 @@ function offlinePlan(conversation, catalogue) {
   if(/\b(sources?|synthetic|measured or generated|where.*data)\b/.test(q))
     return {answer:city ? 'OpenStreetMap roads from Geofabrik are clipped to the Kuala Lumpur boundary. Hourly traffic volumes are modeled using synthetic trips.' : 'OpenStreetMap supplies road geometry, directions and available tags. DOSM supplies the constituency boundary. Hourly travel demand is synthetic. Speeds and lane counts use mapped tags where available and model defaults elsewhere. Vehicle flows and travel times are solver outputs.'};
   if(/\b(?:roads?|streets?)\b/.test(q) && /\b(?:near|nearby|around|beside|adjacent to)\b/.test(q))
-    return {answer:'Mapped landmark lookups are available through the OpenAI workflow. In local mode, enter a street name to model its traffic.'};
+    return {answer:catalogue.landmarkLookup
+      ? 'Which named place should I look up on the district map?'
+      : 'Open TrafficLens on its localhost server to look up the mapped roads near a landmark.'};
   if(/\b(which|list|how many|what)\b.*\b(roads|streets)\b/.test(q)&&!/(flow|busy|busiest|change)/.test(q))
     return {answer:catalogue.streetIds.length+' named streets are selectable inside the mapped constituency. Search the manual controls for a street and view its full extent or individual segments.'};
   let selected = null, multi = [];

@@ -3,7 +3,6 @@
 import difflib
 import json
 import re
-import unicodedata
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from functools import lru_cache
@@ -12,6 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 from demand_profiles import Period
+from landmarks import EDIT, FRONT, load_places, normalize, place_index
 
 from domain_knowledge import retrieve_guidance
 
@@ -49,13 +49,6 @@ class Proposal(BaseModel):
     value: float | None
     period: Period | Literal["unclear"]
     uncertainty: str
-
-
-def normalize(name):
-    text = unicodedata.normalize("NFKD", name.casefold())
-    words = re.findall(r"[^\W_]+", "".join(c for c in text if not unicodedata.combining(c)))
-    aliases = {"jln": "jalan", "lrg": "lorong", "kg": "kampung", "psrn": "persiaran", "bt": "bukit"}
-    return " ".join(aliases.get(word, word) for word in words)
 
 
 @lru_cache(maxsize=1)
@@ -146,17 +139,13 @@ def mapped_road_summary(ids):
     return "\n".join(lines)
 
 
-@lru_cache(maxsize=1)
-def load_places():
-    return json.loads((ROOT / "data/places.json").read_text())
-
-
 def place_info(name):
     query = normalize(name)
     if not query:
         return None, "Which named place or landmark should I look up?"
     places = load_places()
-    exact = [r for r in places if normalize(r["name"]) == query or normalize(r["osm"]) == query]
+    by_id, names, _ = place_index()
+    exact = [by_id[i] for i in names.get(query, ())] or [r for r in places if normalize(r["osm"]) == query]
     if len(exact) == 1:
         row = exact[0]
         nearby = ", ".join(f"{road['name']} (about {round(road['meters']):,} m)" for road in row["nearby"])
@@ -462,7 +451,7 @@ def facts(topic, target):
     if topic == "roads":
         return (
             f"The Bukit Bintang study catalogue contains {len(streets):,} named roads. "
-            "Each can be selected as its mapped extent or as a segment. " + ", ".join(sorted(streets)) + "."
+            "Search the map for a street or ask which roads are near a landmark."
         )
     if topic == "sources":
         return (
@@ -505,13 +494,14 @@ def facts(topic, target):
 def verify_request(proposal, turns):
     text = " ".join(turns)
     # Anchor nearby-road listings in the actual POI names rather than dumping a district-wide catalogue.
-    near = re.search(
+    near = FRONT.search(text) or re.search(
         r"\b(?:near|nearby|around|beside|close to|adjacent to|surrounding|dekat|berhampiran|sekitar)\b",
         text,
         re.I,
     )
     roads = re.search(r"\b(?:roads?|streets?|jalans?|lorong)\b", text, re.I)
-    if near and roads and proposal.topic in ("roads", "road_facts", "place"):
+    information_only = proposal.topic == "simulate" and proposal.place and not EDIT.search(text)
+    if near and roads and (proposal.topic in ("roads", "road_facts", "place") or information_only):
         normalized = " " + normalize(text) + " "
         names = {p["name"] for p in load_places() if " " + normalize(p["name"]) + " " in normalized}
         maximal = [
@@ -576,7 +566,15 @@ INTENT_INSTRUCTIONS = """You are the Intent Agent in a hypothetical traffic-scen
                     on multiple entire named roads, put the first in street and the rest in additional_streets.
                     Never treat bounding cross streets as additional_streets. When no others use []. keep missing strings empty. Named street alone
                     means its entire mapped extent in the constituency. A user-supplied segment ID goes in segment_id. The listed block presets may be selected when the planner explicitly asks for that block or preset; use its block: ID. Catalogue street names alone select their full mapped street. Never invent a segment ID.
-                    Use place for informational landmark or point-of-interest questions (location, nearby roads), and fill the place field with the exact supplied place name or supplied OSM feature ID. For interventions proposed at a landmark alone fill place, leave street empty and ask which road is affected. Never silently choose the nearest street. Empty place if no named landmark is mentioned. Topics: roads for available names/coverage; road_facts for mapped segments of a street;
+                    Use place for informational landmark questions, including the street in front of a mall,
+                    a named entrance, or nearby road choices. A question about a location or a reply naming
+                    a place does not request a simulation. Request scenario details only after the planner asks
+                    for a change or traffic estimate. Fill place with the supplied place name or OSM feature ID.
+                    Use previous_place to resolve follow-ups like "there" or "the other side"; an explicitly
+                    named new location takes precedence. Only a verified frontage identifies an entrance road.
+                    For interventions at a landmark alone fill place and leave street empty unless the user
+                    identifies the road. Never silently choose the nearest street. Empty place if no named
+                    landmark is mentioned. Topics: roads for district-wide names/coverage; road_facts for mapped segments of a street;
                     baseline_flow for estimated traffic on a road; busiest for highest baseline flow;
                     sources and method for data provenance or modelling. Use simulate for a what-if. Unsupported
                     requests include real-time counts, weather, tourism, event permits, safety assessments, timing

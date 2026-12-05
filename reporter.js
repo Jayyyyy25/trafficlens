@@ -46,7 +46,7 @@ function briefingEvidence(primary, alternative) {
     evidence.alternative_accessibility = accessFinding(alternative.run, "Under the alternative");
   }
   if (!converged(primary)) {
-    evidence.solver = "The primary assignment reached its iteration limit. Its figures are provisional, so this brief cannot rank interventions.";
+    evidence.solver = "The primary assignment reached its iteration limit. Its figures are provisional. A reliable delay estimate and ranking require a converged run.";
     return evidence;
   }
 
@@ -62,6 +62,16 @@ function briefingEvidence(primary, alternative) {
   const targets = primary.links.filter(link => ids.has(link.id));
   const busiest = targets.reduce((peak, link) => !peak || link.before > peak.before ? link : peak, null);
   const baselineOnly = primary.spec.change === "baseline";
+  const traffic = primary.baselineTraffic;
+  if (traffic) {
+    const speed = traffic.speedKph === null
+      ? "No baseline trips traverse the selected roads."
+      : `Before the change, modeled traffic on the selected roads averages ${number(traffic.speedKph)} km/h (free flow ${number(traffic.freeFlowSpeedKph)} km/h). The most heavily loaded direction uses ${number(traffic.maxVolumeCapacity * 100)}% of assumed capacity.`;
+    const waits = traffic.observedApproaches === 0
+      ? "No measured junction waits cover this selection for the modeled hour."
+      : `The model includes fixed, measured junction waits on ${number(traffic.observedApproaches)} directed ${traffic.observedApproaches === 1 ? 'approach' : 'approaches'} in this selection.`;
+    evidence.baseline_conditions = `${speed} ${waits} Queues backing into other junctions are outside this model.`;
+  }
   if (baselineOnly) {
     evidence.travel_time = `Total baseline travel time is ${number(primary.base.minutes / 60, 2)} vehicle-hours across the modeled network.`;
     if (busiest) evidence.target = `The highest baseline flow in the selection is on ${road(busiest)}, carrying ${vehicleCount(busiest.before)} modeled vehicles/hour.`;
@@ -69,9 +79,22 @@ function briefingEvidence(primary, alternative) {
   } else {
     const primaryDelay = delay(primary);
     const timeFinding = primaryDelay === null ? "Mean completed-trip time is unavailable when no trips complete."
-      : `The change in mean time is ${meanChangeText(primaryDelay)} seconds per completed trip.`;
+      : `Across the ${primary.study ? "local study area" : "district"}, the change in mean time is ${meanChangeText(primaryDelay)} seconds per completed trip.`;
     evidence.travel_time = `Across the modeled area, total travel time goes from ${number(primary.base.minutes / 60, 2)} to ${number(primary.after.minutes / 60, 2)} vehicle-hours. ${timeFinding}`;
     evidence.mean_delay = timeFinding;
+    const cohort = primary.affectedDrivers;
+    if (cohort) {
+      if (cohort.meanChangeSeconds !== null) {
+        evidence.affected_drivers = `${meanChangeText(cohort.meanChangeSeconds)} seconds per trip on average for the ${vehicleCount(cohort.completedTrips)} modeled trips that used a changed road at baseline and still reach their destination.`;
+        if (Number.isFinite(cohort.p90ChangeSeconds)) {
+          evidence.affected_drivers += ` For 90% of these trips, the change is ${delta(cohort.p90ChangeSeconds, 1)} seconds or less.`;
+        }
+      } else {
+        evidence.affected_drivers = cohort.unreachableTrips > 0
+          ? "Every modeled trip that used a changed road at baseline loses its route. A delay per completed trip is unavailable."
+          : "No modeled baseline trips used a road whose travel conditions changed.";
+      }
+    }
     if (busiest) {
       evidence.target = targets.length === 1 ? shift(busiest)
         : `The selection covers ${number(targets.length)} segments. Busiest at baseline, ${shift(busiest)}`;
@@ -137,13 +160,19 @@ function compactBrief(briefing) {
   const {evidence} = briefing;
   const items = [];
   const add = (label, text) => { if (text) items.push([label,text]); };
+  add('Affected drivers', evidence.affected_drivers);
+  if (evidence.affected_drivers) add('All completed trips', evidence.mean_delay);
   add('Access', evidence.accessibility);
+  add('Estimate limits', evidence.baseline_conditions);
   add('Solver', evidence.solver);
+  const shown = new Set(['scope','accessibility','solver','affected_drivers','baseline_conditions']);
+  if (evidence.affected_drivers) shown.add('mean_delay');
   const selected = briefing.follow_up && briefing.findings?.find(finding =>
-    !['scope','accessibility','solver'].includes(finding.evidence_id) && evidence[finding.evidence_id]
+    !shown.has(finding.evidence_id) && evidence[finding.evidence_id]
   );
-  const headline = evidence.solver ? 'The simulation estimates are provisional.'
-    : briefing.headline || evidence.recommendation || evidence.mean_delay || 'Estimated traffic on the selected roads.';
+  let headline = briefing.headline || evidence.recommendation || evidence.mean_delay || 'Estimated traffic on the selected roads.';
+  if (evidence.solver) headline = 'The simulation estimates are provisional.';
+  else if (evidence.affected_drivers && !briefing.compared && !briefing.follow_up) headline = 'Modeled impact. Real-world delay is unverified.';
   if (selected) add('From this run', evidence[selected.evidence_id]);
   else if (!evidence.solver) {
     add('Selected roads', evidence.target);
@@ -152,7 +181,7 @@ function compactBrief(briefing) {
         evidence.recommendation === headline ? '' : evidence.recommendation].filter(Boolean).join(' '));
     } else {
       add('Nearby traffic', evidence.receiving_road);
-      if (items.length < 3 && headline !== evidence.mean_delay) {
+      if (!evidence.affected_drivers && items.length < 3 && headline !== evidence.mean_delay) {
         add('Travel time', evidence.mean_delay || evidence.travel_time);
       }
     }
@@ -168,6 +197,6 @@ function compactBrief(briefing) {
 
 // Mandatory evidence remains visible even if the Reporter omits it or requests unknown IDs.
 function orderedFindings(evidence, selected = []) {
-  const mandatory = ["accessibility", "alternative_accessibility", "travel_time", "target", "receiving_road", "comparison", "alternative_receiving_road", "recommendation", "scope", "alternative_scope", "solver"];
+  const mandatory = ["affected_drivers", "accessibility", "baseline_conditions", "alternative_accessibility", "travel_time", "target", "receiving_road", "comparison", "alternative_receiving_road", "recommendation", "scope", "alternative_scope", "solver"];
   return [...new Set([...selected, ...mandatory])].filter(id => Object.hasOwn(evidence, id));
 }

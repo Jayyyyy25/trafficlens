@@ -19,9 +19,10 @@ let result;
 if (input.operation === 'evidence') {
   result = vm.runInContext('briefingEvidence(input.primary, input.alternative)', context);
 } else if (input.operation === 'compact') {
-  const {spec, trips, targetIds, base, after, links, study} = vm.runInContext('simulate(input.spec, progress)', context);
+  const {spec, trips, targetIds, base, after, links, study, affectedDrivers, baselineTraffic} = vm.runInContext('simulate(input.spec, progress)', context);
   result = {
-    spec, trips, targetIds, study, base: context.assignmentSummary(base), after: context.assignmentSummary(after),
+    spec, trips, targetIds, study, affectedDrivers, baselineTraffic,
+    base: context.assignmentSummary(base), after: context.assignmentSummary(after),
     links: links.map(({id, name, before, after, delta}) => ({id, name, before, after, delta}))
   };
 } else {
