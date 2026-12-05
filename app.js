@@ -25,12 +25,13 @@ for (const [id, items] of [['change', CHANGES], ['period', PERIODS]]) {
 }
 $('change').value = 'closure';
 $('source-demand').textContent = fmt(NETWORK.meta.zoneCount) + ' mapped origins and ' + fmt(NETWORK.meta.destinationCount) + ' destination junctions support the synthetic hourly demand.';
-let retainedScope = null, previousChange = '';
+let retainedScope = null, previousChange = '', customDemand = null;
 function currentScope() {
   return $('segment').value === '@analyzed' ? retainedScope : {segment: $('segment').value};
 }
 function readSpec() {
   const spec = {...currentScope(), change: $('change').value, period: $('period').value};
+  if (customDemand?.period === spec.period) spec.tripCount = customDemand.trips;
   if (spec.change === 'speed' || spec.change === 'capacity') spec.value = $('value').valueAsNumber;
   return spec;
 }
@@ -130,7 +131,7 @@ function sync() {
   $('street').textContent = scopeTitle(spec);
   $('bounds').textContent = spec.extent || SEGMENTS[spec.segment][1];
   $('scope').textContent = scopeSummary(targets);
-  $('demand').textContent = fmt(PERIODS[spec.period][1]) + ' synthetic trips · one modeled hour';
+  $('demand').textContent = fmt(spec.tripCount ?? PERIODS[spec.period][1]) + ' synthetic trips · one modeled hour';
   $('run').textContent = $('change').value === 'closure' ? 'Run closure' : 'Run scenario';
 }
 
@@ -171,6 +172,7 @@ function actionLabel(spec) {
 }
 function openDraft(id, analyzed = null) {
   if (busy || !Object.hasOwn(SEGMENTS, id)) return;
+  customDemand = analyzed?.tripCount ? {period: analyzed.period, trips: analyzed.tripCount} : null;
   $('roadsearch').value = SEGMENTS[id][0];
   populateScopes(id, analyzed);
   sync();
@@ -190,6 +192,7 @@ function openDraft(id, analyzed = null) {
 }
 
 function closeDraft() {
+  customDemand = null;
   $('draftNotice')?.remove();
   if (!showingResult && !$('messages').childElementCount) $('welcome').hidden = false;
   $('roadsearch').value = '';
@@ -214,6 +217,7 @@ $('segment').onchange = () => {
   else closeDraft();
 };
 for (const id of ['change', 'period']) $(id).onchange = () => {
+  if (id === 'period') customDemand = null;
   sync();
   drawMap()
 };

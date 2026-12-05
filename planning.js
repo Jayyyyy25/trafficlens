@@ -7,7 +7,6 @@ function streetKey(text) {
 }
 function offlinePlan(conversation, catalogue) {
   const q=conversation.toLowerCase().replace(/^reviewer:.*$/gm,'');
-  const clean=' '+streetKey(q)+' ';
   if(/\b(live|real.time|right now|permit|safety|accidents?|weather)\b/.test(q))
     return {answer:'The workspace contains mapped roads and modelled car traffic. Live conditions, accident records, permits and safety assessments require separate evidence.'};
   if(/\b(sources?|synthetic|measured or generated|where.*data)\b/.test(q))
@@ -20,14 +19,30 @@ function offlinePlan(conversation, catalogue) {
   // can come from earlier turns while the reviewer is clarifying the selection.
   const turns = q.split(/\nplanner:\s*/);
   const idPattern = /\b(block:\d+-[\w-]+(?:\.\d+)?)|\b(?:segment|block)\s+(\d+-[\w-]+(?:\.\d+)?)/;
-  const wholePattern = /\b(?:whole|entire)\s+(?:(?:mapped|named)\s+)?(?:street|road|jalan|lorong)|\b(?:all of|all mapped sections of|full length of)\b/;
+  const wholePattern = /\b(?:whole|entire)\s+(?:(?:mapped|named)\s+)?(?:street|road|jalan|lorong)|\b(?:whole of|entirety of|all of|all mapped sections of|full length of)\b/;
   const blockPattern = /\b(?:that|this|the|a|one|single|saved|original|example|listed)\s+(?:(?:single|saved|original|example|listed)\s+)?(?:block|segment|section)\b|\b(?:block|segment|section) of\b/;
   const blockPrompt = 'Which mapped segment should I use? Choose a segment in the street selector or specify its ID or exact block limits.';
-  let extent = '', extentTurn = '';
+  const streetNames = new Map(catalogue.streetIds.map(id => [streetKey(SEGMENTS[id][0]), id]));
+  let extent = '', extentTurn = '', subjects = [];
   for (const turn of turns) {
+    const boundsMarker = turn.search(/\b(?:between|from|bounded by|near|around|up to|as far as|starting at|ending at)\b/);
+    const toClause = turn.match(/^\s*(.+?)\s+to\s+(.+)/);
+    const endpointsOnly = toClause && (streetNames.has(streetKey(toClause[1])) || /^junction \d+$/.test(streetKey(toClause[1])));
+    // Cross streets in an extent are boundaries, never additional intervention roads.
+    const subject = endpointsOnly ? '' : boundsMarker < 0 ? turn : turn.slice(0,boundsMarker);
+    const nameText = ' '+streetKey(subject)+' ';
+    const named = [...streetNames].filter(([name]) => nameText.includes(' '+name+' '));
+    if (named.length || /\b(jalan|lorong|persiaran|lebuh|lebuhraya)\b/.test(nameText)) {
+      subjects = named.filter(([name]) => !named.some(([other]) => other !== name && other.includes(name))).map(([,id]) => id);
+    }
+    const segment = turn.match(idPattern);
+    if (segment) {
+      const roadName = SEGMENTS[segment[1] || segment[2]]?.[0];
+      if (roadName) subjects = [streetNames.get(streetKey(roadName))].filter(Boolean);
+    }
     let next = '';
-    if (idPattern.test(turn)) next = 'id';
-    else if (/\b(?:between|from)\b/.test(turn)) next = 'bounded';
+    if (segment) next = 'id';
+    else if (boundsMarker >= 0 || endpointsOnly) next = 'bounded';
     else if (wholePattern.test(turn)) next = 'whole';
     else if (blockPattern.test(turn)) {
       if (/\b(?:this|that) (?:block|segment|section)\b/.test(turn)) {
@@ -52,24 +67,22 @@ function offlinePlan(conversation, catalogue) {
     selected = presetIds.find(key => {
       const [name,limits] = SEGMENTS[key];
       const [a,b] = limits.split(' – ').map(streetKey);
-      if (!a || !b || !clean.includes(' '+streetKey(name)+' ')) return false;
+      if (!a || !b || subjects.length !== 1 || SEGMENTS[subjects[0]][0] !== name) return false;
       const boundsText = ' '+streetKey(extentTurn)+' ';
-      return [[a,b],[b,a]].some(([from,to]) => boundsText.includes(' between '+from+' and '+to+' ') || boundsText.includes(' from '+from+' to '+to+' '));
+      return [[a,b],[b,a]].some(([from,to]) => boundsText.includes(' between '+from+' and '+to+' ') || boundsText.includes(' bounded by '+from+' and '+to+' ') || boundsText.includes(' from '+from+' to '+to+' ') || boundsText.trim() === from+' to '+to);
     });
     if (!selected) return {clarification:blockPrompt};
   } else {
-    const matches = catalogue.streetIds.filter(key => clean.includes(' '+streetKey(SEGMENTS[key][0])+' '));
-    const longest = matches.filter(k => !matches.some(o => o !== k && streetKey(SEGMENTS[o][0]).includes(streetKey(SEGMENTS[k][0]))));
-    if (!longest.length || /\b(except|multiple)\b/.test(q) || (longest.length > 1 && !/\bboth\b|\ball of\b/.test(q))) {
+    if (!subjects.length || /\b(except|multiple)\b/.test(q) || (subjects.length > 1 && !/\bboth\b|\ball of\b/.test(q))) {
       return {clarification:'Choose one mapped street or a segment ID. For a bounded section, use the segment selector in manual controls.'};
     }
-    selected = longest[0];
+    selected = subjects[0];
     if (extent === 'block') {
       const referencedPreset = /\b(that|this|the|original|saved|example|listed)\s+(?:(?:example|saved|listed|original)\s+)?(?:block|segment|section)\b/.test(extentTurn);
       const preset = referencedPreset && presetIds.find(key => SEGMENTS[key][0] === SEGMENTS[selected][0]);
-      if (longest.length > 1 || (!preset && NETWORK.targets[selected].length !== 1)) return {clarification:blockPrompt};
+      if (subjects.length > 1 || (!preset && NETWORK.targets[selected].length !== 1)) return {clarification:blockPrompt};
       selected = preset || NETWORK.targets[selected][0];
-    } else if (longest.length > 1) multi = longest;
+    } else if (subjects.length > 1) multi = subjects;
   }
   const periods=Object.entries({weekend:/weekend|saturday|sunday/,am:/morning|am peak/,pm:/evening|pm peak/,offpeak:/off.?peak/}).filter(([,pattern])=>pattern.test(q));
   const speed=q.match(/\b(\d+(?:\.\d+)?)\s*(?:km\/h|kmh|kph)/);

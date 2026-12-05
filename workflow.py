@@ -149,7 +149,7 @@ def validate_spec(spec):
     return spec.model_dump(exclude_none=True)
 
 
-def requested_block(proposal, turns):
+def requested_extent(proposal, turns):
     """Use the most recent explicit road extent in planner turns."""
     if proposal.topic not in ("simulate", "baseline_flow", "busiest", "road_facts"):
         return proposal, None
@@ -158,7 +158,10 @@ def requested_block(proposal, turns):
     street = proposal.street.strip() or catalog.get(supplied_id, ("",))[0]
     # An explicit raw ID and an older block preset can refer to different extents.
     # Match those alongside whole-street and block phrases so a later correction wins.
-    road = rf"(?:road|street|length|mapped (?:road|street|extent)|{re.escape(street)})" if street else r"(?:road|street|length|mapped extent)"
+    names = ["road", "street", "length", r"mapped (?:road|street|extent)"]
+    if street:
+        names.append(re.escape(street))
+    road = "(?:" + "|".join(names) + ")"
     scope_words = [
         rf"(?P<whole>\b(?:all(?:\s+of)?|whole(?:\s+of)?|entire|full)\s+(?:the\s+)?{road}\b|"
         r"\ball\s+(?:the\s+)?(?:mapped\s+)?(?:sections|segments|blocks)\b)",
@@ -167,25 +170,52 @@ def requested_block(proposal, turns):
     ]
     if street:
         scope_words.append(rf"(?P<named_block>\b{re.escape(street)}\s+block\b)")
+    endpoints = [re.escape(name.strip()) for name in (proposal.endpoint_a, proposal.endpoint_b) if name.strip()]
+    if endpoints:
+        # The intent model may expand an abbreviated endpoint name from the planner's text.
+        endpoints += [r"between", r"(?:section|stretch|road|street) from"]
+        scope_words.append(r"(?P<bounded>\b(?:" + "|".join(endpoints) + r")\b)")
+    additional = [re.escape(name.strip()) for name in proposal.additional_streets if name.strip()]
+    if additional:
+        additional += [r"both (?:roads|streets)", r"(?:add|include) (?:the )?(?:other|second) (?:road|street)"]
+        scope_words.append(r"(?P<multiple>\b(?:" + "|".join(additional) + r")\b)")
     if supplied_id:
-        scope_words.append(rf"(?P<explicit>(?<![\w.:\-]){re.escape(supplied_id)}(?![\w.\-]))")
+        scope_words.append(rf"(?P<explicit>(?<![\w.:\-]){re.escape(supplied_id)}(?![\w-]|\.\d))")
     scope = re.compile("|".join(scope_words), re.I)
-    latest = next(
-        (matches[-1].lastgroup for turn in reversed(turns) if (matches := list(scope.finditer(turn)))),
-        None,
-    )
-    if latest == "explicit":
-        return proposal, None
+    latest = None
+    for turn in turns:
+        marks = list(scope.finditer(turn))
+        kinds = {match.lastgroup for match in marks}
+        if "multiple" in kinds and "bounded" in kinds:
+            latest = "mixed"
+            continue
+        for match in marks:
+            if latest == "explicit" and match.group().casefold() in ("that block", "this block"):
+                continue
+            latest = match.lastgroup
+        if latest == "whole" and "multiple" in kinds:
+            latest = "multiple"
     unbound = proposal.model_copy(update={"segment_id": ""})
-    if latest == "whole":
-        return unbound.model_copy(update={"street": street, "endpoint_a": "", "endpoint_b": ""}), None
-    if proposal.endpoint_a or proposal.endpoint_b or proposal.additional_streets:
+    if latest == "mixed":
+        return unbound, "Should I model the bounded section or a shared change on the whole named streets?"
+    if latest is None:
         return unbound, None
+    # Keep only the fields that describe the last requested geography. A model can repeat
+    # old endpoints, road IDs or additional streets after the planner has changed the target.
+    single_road = unbound.model_copy(update={"street": street, "endpoint_a": "", "endpoint_b": "", "additional_streets": []})
+    if latest == "whole":
+        return single_road, None
+    if latest == "explicit":
+        return single_road.model_copy(update={"segment_id": supplied_id}), None
+    if latest == "bounded":
+        return unbound.model_copy(update={"additional_streets": []}), None
+    if latest == "multiple":
+        return unbound.model_copy(update={"endpoint_a": "", "endpoint_b": ""}), None
     if latest in ("single", "named_block"):
         matches = lookup.get(normalize(street), set())
         for preset in catalog_info()["blockTargets"]:
             if catalog[preset][0] in matches:
-                return unbound.model_copy(update={"segment_id": preset}), None
+                return single_road.model_copy(update={"segment_id": preset}), None
         return unbound, "Which mapped segment ID or two bounding junctions identify the requested block?"
     return unbound, None
 
@@ -193,7 +223,7 @@ def requested_block(proposal, turns):
 def validate_proposal(state):
     turns = [turn["text"] for turn in state["turns"] if turn["role"] == "planner"]
     draft, problem = verify_request(Proposal.model_validate(state["draft"]), turns)
-    draft, scope_problem = requested_block(draft, turns)
+    draft, scope_problem = requested_extent(draft, turns)
     target, target_problem = check_proposal(draft)
     landmark_scenario = draft.topic == "simulate" and draft.place and not (draft.street or draft.segment_id)
     if draft.topic == "place" or landmark_scenario:

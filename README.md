@@ -1,10 +1,10 @@
-# TrafficLens · Kuala Lumpur
+# TrafficLens · Bukit Bintang
 
-A street-change simulator for five selected segments in Bukit Bintang, Kuala Lumpur, Malaysia. Ask a question to simulate a one-hour scenario and download a briefing. The agents ask for missing details and carry your reply into the same analysis.
+Explore a one-hour change to car traffic in Kuala Lumpur’s P.120 Bukit Bintang constituency. Ask a planning question in the chat, or select a street on the map and configure the change directly. You can compare an alternative and ask questions about a completed run.
 
-## Run
+## Run locally
 
-Run from the project directory with Python and Node.js on your PATH.
+Use Python 3.11+ and Node.js 20+.
 
 ```sh
 python3 -m venv .venv
@@ -12,41 +12,42 @@ python3 -m venv .venv
 .venv/bin/python serve.py --port 8766
 ```
 
-Open **http://127.0.0.1:8766**. To use an existing OpenAI key, supply the server environment variable `OPENAI_API_KEY` or store a single `OPENAI_API_KEY=...` line in the git-ignored `.env.trafficlens.local` file in the project root. The server reads it locally. The browser receives only the workflow availability flag. Refresh the page after adding the key. Set `OPENAI_MODEL` in the server environment to override the default `gpt-4.1-mini`. Opening index.html directly uses offline interpretation and the same traffic solver.
+Open [the local workspace](http://127.0.0.1:8766). For connected chat, supply `OPENAI_API_KEY` to the server through its environment or the git-ignored `.env.trafficlens.local` file. `OPENAI_MODEL` overrides the default `gpt-4.1-mini`. The browser receives the workflow availability status. Manual simulations and a bounded local question interpreter work without a key.
 
-## Workflow
+## Road selection and simulation
 
-1. **Intent.** OpenAI extracts the street, intervention, demand period and missing details into a typed proposal.
-2. **Validation and clarification.** Python resolves the exact block from the local catalogue. LangGraph checkpoints the draft and pauses when a detail is missing. The browser sends the reply with the same thread and interrupt IDs.
-3. **Assignment.** The existing JavaScript Frank–Wolfe solver runs the baseline and scenario against the same demand. In OpenAI mode the server runs it through Node.js. The offline browser uses the same solver.
-4. **Reporting.** A single OpenAI structured call writes a headline and qualitative findings linked to evidence IDs. The app supplies the exact numbers and required qualifications. Computed findings remain available if the Reporter call fails. **Ask about these results** uses the saved runs.
+The bundled map contains 545 street names or references and 8,115 selectable road segments. A further buffer gives the solver 24,282 routing segments to use for detours. A named street covers its mapped sections inside the constituency. Use a segment, two bounding cross streets, or a saved block to specify a narrower scope. The five original block presets retain their original junction endpoints on the district network.
 
-LangGraph owns the active planning threads and their results in server memory. Restarting the server clears the checkpoints. The offline workflow uses browser state.
+A simulation compares the existing network with a closure, a 1–99% capacity reduction, a 5–120 km/h speed cap, or one dedicated bus lane on eligible links. A baseline query shows estimated flow on the existing network. The graph can also answer mapped-road, source and landmark questions using the catalogue.
 
-## Compare another arrangement
-
-Open **Compare a feasible alternative** under **Impact briefing**. Test another supported edit on the same segment and profile, or choose **Start one hour earlier** and enter the estimated trips for that hour. The earlier-hour comparison keeps the same relative origin–destination weights and recomputes both the baseline and the intervention using the supplied trip count. The briefing compares the added seconds per trip and the largest increase on a receiving segment for both arrangements. Use it as a sensitivity test until earlier-hour traffic inputs are verified.
-
-## Guided tests
-
-Use **More examples** or type into the composer and send the question. If prompted, reply in the same composer. You can also pick a block on the map, review its intervention and demand period, then choose **Run scenario**. Inspect the map layers or use **Run details**, **Copy briefing**, and **Export briefing** to review the result. **Ask about this result** includes preset questions and a free-text Reporter form for connected runs.
-
-| Question | What to check |
+| Try in the composer | What to inspect |
 |---|---|
-| Could we use Jalan Alor for a marathon on Saturday midday? | Expect a question about car access. Reply “Reserve the block exclusively for runners.” The same thread then runs the closure scenario. |
-| Close Jalan Alor on weekends. | Weekend midday, 2,400 synthetic trips. The highlighted segment falls from about 375 vehicles/hour to zero. Network travel time rises from 47.19 to 52.07 vehicle-hours. |
-| Convert one lane of Jalan Mesui to a bus lane in the morning peak. | Morning peak, 3,600 synthetic trips. The mapped one-way segment has two tagged lanes. The edit reserves one. The network-wide time change rounds to zero at the displayed precision. |
-| Limit Jalan Bedara to 20 km/h in the evening peak. | Evening peak. Modelled segment flow falls from about 470 to 438 vehicles/hour. |
-| Close Jalan Sahabat. | The period is missing. The interpreter should request clarification. Reply “during the morning peak” in the clarification field. |
+| Could we use Jalan Alor for a marathon on Saturday midday? | Reply “Close the entire mapped street to all cars.” The same conversation resumes and models all nine selected segments. |
+| Limit Jalan Imbi to 15 km/h in the evening peak. | The edit applies to 52 segments with 3,200 synthetic trips. Network travel time rises from roughly 215.60 to 219.59 vehicle-hours. |
+| Which roads are near Pavilion Kuala Lumpur? | The connected workflow uses mapped landmark and road geometry to answer. Distances are approximate. |
 
-## Data register
+## Clarifications, comparisons and follow-ups
 
-* **External** — © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright). The bundled extract contains actual geometry, junctions, names, road classes, one-way and available lane tags. The source bounding box is [101.7060,3.1433 to 101.7120,3.1494](https://api.openstreetmap.org/api/0.6/map?bbox=101.7060,3.1433,101.7120,3.1494). OSM includes complete intersecting ways, so some geometry extends outside the box. The latest object timestamp in the bundled file is December 4, 2026. The derived network is also available under ODbL. Run `python3 tools/prepare.py` to rebuild it.
-* **Synthetic** — twelve selected junctions stand in for travel zones. Origin/destination weights, decay, period totals, free-flow speeds, effective capacities and missing lane counts are demo assumptions. Tagged two-way lane totals are divided between directions with a one-lane minimum. The synthetic weekend, morning, evening and off-peak periods contain 2,400, 3,600, 3,200 and 1,800 trips respectively.
-* **Computed** — segment length, directional route assignments, vehicle-hours, distance, flow differences and convergence. The time function uses BPR coefficients 0.15 and 4. The solver aims for relative gap 0.0001 and allows 3,000 iterations. [Assignment method reference](https://www.aequilibrae.com/docs/python/v1.5.2/traffic_assignment/traffic_assignment_insights.html).
+LangGraph checkpoints the planning conversation and its results in server memory. The two model-assisted steps are intent extraction and reporting. The intent model reads the planner’s turns. Application code resolves and validates the geographic target and intervention. A missing detail pauses the graph, and the composer sends the answer with the same thread and interrupt identifiers. Restarting the server clears these sessions.
 
-Results describe first-pass scenarios on this extract. No observed traffic counts or local calibration are supplied. The model omits time-specific access rules, turn restrictions, junction queues, travel beyond the extract and transit passenger effects. A mapped street may have different operational access at the requested time, particularly around night markets.
+Node.js and the browser use the same static Frank–Wolfe solver. A Reporter can explain the computed evidence, and the briefing retains the figures and qualifications when the Reporter is unavailable. **Run details** shows the assignment diagnostics. **Export briefing** downloads the result as Markdown.
+
+Use **Compare a feasible alternative** to test another edit on the same extent and demand period. For **Start one hour earlier**, supply an estimated trip count. Both the alternative baseline and intervention use that count and the same relative origin–destination weights. **Ask about this result** uses the saved assignment and comparison.
+
+Programmatic manual requests to `/api/analyze` can specify `"catalog": "p120"` alongside `"action": "manual"` and `"spec"`. This selects current district segment IDs. Use `block:<original ID>` to request a saved block or `street:<name>` for a whole street.
+
+## Interpreting results
+
+OpenStreetMap and DOSM provide the geometry and study boundary. The four one-hour demand totals and origin–destination weights are synthetic. The model distributes trips from 32 mapped origin junctions across 5,862 possible destination junctions. The BPR congestion curve uses modelled road capacities and free-flow speeds. Static assignment omits signal queues, turn restrictions and time-specific access.
+
+The model reports demand that loses a connected route separately. Mean travel time covers completed trips. A drop in total vehicle-hours can accompany a loss of access. Segment flows count vehicles traversing each segment, so adding the flows on a street can count one trip several times. See [geographic sources and reproduction instructions](data/SOURCES.md).
 
 ## Verify
 
-`node tools/test.cjs` checks all 64 supported combinations for convergence, zero closed-link flow, per-node flow conservation and the earlier-hour evidence. `.venv/bin/python -m unittest tools.test_workflow` verifies clarification, comparison and follow-up against the real solver and a fake OpenAI response. The catalogue limits bus-lane conversion to the selected Jalan Mesui segment.
+```sh
+node tools/test.cjs
+node tools/test_offline.cjs
+.venv/bin/python -m unittest discover -s tools -p 'test_*.py'
+```
+
+The numerical checks exercise mapped extents, reference scenarios, trip accounting and comparisons. The Python checks use deterministic model responses, real traffic assignments, and a loopback HTTP server. They cover clarification and resume, saved results, alternative demand, follow-up questions, catalogue lookups and the browser payload.
