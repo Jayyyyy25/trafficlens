@@ -35,7 +35,17 @@ main{display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(
 .note,.turn.event,.compose-foot,#feedback,#scope,#demand{font-size:13px;color:var(--muted)}
 #results{display:grid;gap:12px}#results h3{margin-top:3px}
 #subtitle{line-height:1.5}
-#brief{font-size:15px}
+.briefing{display:grid;gap:8px}
+#report-headline{font-weight:630}
+#findings{margin:0;padding-inline-start:1.2rem;font-size:14px}
+#findings li + li{margin-top:.55rem}
+#compare-controls{padding:10px 12px;border:1px solid var(--line);border-radius:9px}
+#compare-controls summary{cursor:pointer;font-size:14px;font-weight:530}
+#compare-controls label,#report-question label{display:block;margin-top:8px;font-size:13px}
+#compare-controls small{display:block;color:var(--muted);margin-top:5px}
+#earlier-trips,#report-followup{width:100%;border:1px solid var(--line);border-radius:9px;padding:8px}
+#compare,#ask-reporter{margin-top:8px}
+#report-question{border-top:1px solid var(--line);margin-top:14px;padding-top:5px}
 .tablewrap{overflow:auto}
 table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
 th,td{border-bottom:1px solid var(--line);text-align:right;padding:8px 4px}

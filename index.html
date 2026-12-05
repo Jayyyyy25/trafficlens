@@ -26,7 +26,23 @@
         <h3>Largest traffic shifts</h3>
         <p class="note">Both directions combined per segment · vehicles per hour</p>
         <div class="tablewrap"><table><thead><tr><th>Segment</th><th>Before</th><th>After</th><th>Change</th></tr></thead><tbody id="rows"></tbody></table></div>
-        <p id="brief"></p>
+        <section class="briefing" aria-label="Impact briefing">
+          <h3>Impact briefing</h3>
+          <p id="report-status" class="note" role="status"></p>
+          <p id="report-headline" hidden></p>
+          <ul id="findings"></ul>
+          <details id="compare-controls">
+            <summary>Compare a feasible alternative</summary>
+            <label for="alternative">Arrangement to test</label>
+            <select id="alternative"></select>
+            <div id="earlier-input" hidden>
+              <label for="earlier-trips">Estimated car trips one hour earlier</label>
+              <input id="earlier-trips" type="number" min="1" step="1" inputmode="numeric">
+              <small>The model keeps the same relative trip pattern.</small>
+            </div>
+            <button class="primary" id="compare" type="button">Run comparison</button>
+          </details>
+        </section>
         <div class="actions"><button data-dialog="detailsDialog">Run details</button><button id="copy">Copy briefing</button><button id="export">Export briefing</button></div>
         <div class="actions"><button data-dialog="topicsDialog">Ask about this result</button><button id="revise">Revise scenario</button><button id="fresh">New question</button></div>
       </section>
@@ -64,6 +80,10 @@
 </dialog>
 <dialog id="topicsDialog" aria-labelledby="topicsTitle"><div class="dialog-head"><h2 id="topicsTitle">Ask about this result</h2><button class="dismiss" aria-label="Close questions">×</button></div>
   <div class="topics"><button data-topic="demand">What demand was modeled?</button><button data-topic="time">How did travel time change?</button><button data-topic="shift">Which segment gained the most traffic?</button></div>
+  <form id="report-question" hidden><label for="report-followup">Ask the Reporter</label>
+    <textarea id="report-followup" maxlength="600" required></textarea>
+    <button id="ask-reporter" type="submit">Explain finding</button>
+  </form>
 </dialog>
 <dialog id="examplesDialog" aria-labelledby="examplesTitle"><div class="dialog-head"><h2 id="examplesTitle">Try a planning question</h2><button class="dismiss" aria-label="Close examples">×</button></div><div id="examples"></div></dialog>
 <dialog id="sourcesDialog" aria-labelledby="sourcesTitle"><div class="dialog-head"><h2 id="sourcesTitle">Data sources</h2><button class="dismiss" aria-label="Close sources">×</button></div>
@@ -72,5 +92,5 @@
 <h3>Synthetic demand</h3><p>Twelve junctions represent travel zones. Trip totals, travel patterns, speeds, missing lane counts and capacities are demonstration assumptions.</p>
 <h3>Computed impacts</h3><p>Frank–Wolfe assignment estimates car flows, travel time and distance for one modeled hour. The model uses fixed demand and has no observed traffic counts or live feed.</p>
 <a href="https://www.aequilibrae.com/docs/python/v1.5.2/traffic_assignment/traffic_assignment_insights.html">Assignment method reference</a></dialog>
-<script src="network.js"></script><script src="model.js"></script><script src="app.js"></script>
+<script src="network.js"></script><script src="model.js"></script><script src="reporter.js"></script><script src="app.js"></script>
 </body></html>

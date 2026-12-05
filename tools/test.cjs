@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const context = vm.createContext({assert,console});
-for(const name of ['network.js','model.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
+for(const name of ['network.js','model.js','reporter.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name),'utf8'),context);
 vm.runInContext(`
 let runs=0,maxGap=0;
 for(const period of Object.keys(PERIODS)){
@@ -28,4 +28,19 @@ for(const period of Object.keys(PERIODS)){
   }
 }
 console.log(runs+' scenarios passed; worst relative gap '+maxGap.toExponential(3));
+const input={segment:"182295691-0",change:"closure",period:"weekend"};
+const primary=simulate(input);
+const earlier=simulate({...input,tripCount:1800});
+const brief=briefingEvidence(primary,{run:earlier,label:"Earlier start",earlier:true});
+assert.equal(earlier.trips,1800);
+assert.equal(primary.trips,2400);
+assert(brief.target.includes("375 to 0 vehicles/hour"));
+assert.match(brief.travel_time,/47.19 to 52.07 vehicle-hours/);
+assert(brief.comparison.includes("+7.31 to +3.44 seconds per trip"));
+assert.match(brief.alternative_scope,/1,800 trips/);
+assert(!orderedFindings(brief,["invented","comparison","comparison"]).includes("invented"));
+assert.equal(orderedFindings(brief,["comparison"])[0],"comparison");
+assert.deepEqual(Object.keys(briefingEvidence({...primary,after:{...primary.after,gap:1}})),["solver"]);
+assert.throws(()=>simulate({...input,tripCount:0}),/positive whole number/);
+console.log("Reporter evidence and earlier-hour comparison passed");
 `,context);

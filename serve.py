@@ -1,4 +1,5 @@
 """Local TrafficLens server with optional OpenAI planning agents."""
+
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import argparse
@@ -10,7 +11,9 @@ import importlib.util
 import threading
 
 ROOT = Path(__file__).resolve().parent
-ASSETS = {"index.html", "style.css", "network.js", "model.js", "app.js"}
+ASSETS = {"index.html", "style.css", "network.js", "model.js", "reporter.js", "app.js"}
+
+
 def ai_enabled():
     if not os.environ.get("OPENAI_API_KEY"):
         path = ROOT / ".env.trafficlens.local"
@@ -19,26 +22,34 @@ def ai_enabled():
                 name, sep, value = line.partition("=")
                 if name == "OPENAI_API_KEY" and sep and value.strip():
                     os.environ.setdefault(name, value.strip())
-    return bool(os.getenv("OPENAI_API_KEY") and importlib.util.find_spec("agents"))
+    return bool(
+        os.getenv("OPENAI_API_KEY")
+        and importlib.util.find_spec("openai")
+        and importlib.util.find_spec("langgraph")
+    )
 
 
 class TrafficServer(ThreadingHTTPServer):
     def __init__(self, address, handler):
         super().__init__(address, handler)
         self.agent_loop = asyncio.new_event_loop()
-        self.agent_thread = threading.Thread(target=self.agent_loop.run_forever, daemon=True)
+        self.agent_thread = threading.Thread(
+            target=self.agent_loop.run_forever, daemon=True
+        )
         self.agent_thread.start()
 
-    def analyze(self, question):
-        from workflow import resolve_question
-        task = asyncio.wait_for(resolve_question(question), timeout=90)
+    def analyze(self, request):
+        from workflow import advance
+
+        task = asyncio.wait_for(advance(request), timeout=90)
         return asyncio.run_coroutine_threadsafe(task, self.agent_loop).result()
 
     def server_close(self):
         super().server_close()
-        self.agent_loop.call_soon_threadsafe(self.agent_loop.stop)
-        self.agent_thread.join()
-        self.agent_loop.close()
+        if hasattr(self, "agent_loop"):
+            self.agent_loop.call_soon_threadsafe(self.agent_loop.stop)
+            self.agent_thread.join()
+            self.agent_loop.close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -66,26 +77,44 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(404)
         port = self.server.server_port
         origins = [f"http://{host}:{port}" for host in ("127.0.0.1", "localhost")]
-        if self.headers.get("Origin") not in origins or self.headers.get_content_type() != "application/json":
+        if (
+            self.headers.get("Origin") not in origins
+            or self.headers.get_content_type() != "application/json"
+        ):
             return self.send_error(403)
         if not ai_enabled():
-            return self.json(503, {"clarification": "Use the built-in offline interpreter or scenario controls."})
+            return self.json(
+                503,
+                {
+                    "clarification": "Use the built-in offline interpreter or scenario controls."
+                },
+            )
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 24000:
                 return self.send_error(400)
-            question = json.loads(self.rfile.read(length))["question"]
-            if not isinstance(question, str) or not 0 < len(question.strip()) <= 4000:
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict):
                 return self.send_error(400)
-        except (TypeError, ValueError, KeyError):
+        except (TypeError, ValueError):
             return self.send_error(400)
         try:
-            outcome = self.server.analyze(question)
+            outcome = self.server.analyze(payload)
             if self.path == "/api/intent" and "result" in outcome:
                 outcome = outcome["result"]["spec"]
             self.json(200, outcome)
+        except ValueError as error:
+            self.json(400, {"error": str(error)})
+        except LookupError as error:
+            self.json(409, {"error": str(error)})
         except Exception:
-            self.json(502, {"clarification": "Analysis could not finish. Retry or use the manual scenario controls."})
+            self.json(
+                502,
+                {
+                    "clarification": "Analysis could not finish. Retry or use the manual scenario controls."
+                },
+            )
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

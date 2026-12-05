@@ -1,1 +1,2 @@
-openai-agents==0.26.2
+langgraph==1.2.12
+openai==3.65.0

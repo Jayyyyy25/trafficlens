@@ -35,7 +35,7 @@ function paths(arcs,adj,cost,origin){
   }
   return {dist,previous};
 }
-function demand(period,arcs){
+function demand(period,arcs,tripCount = PERIODS[period][1]){
   const adj=adjacency(arcs), cost=arcs.map(a=>a.free), rows=[];
   ZONES.forEach((o,i)=>{
     const {dist}=paths(arcs,adj,cost,o);
@@ -47,7 +47,7 @@ function demand(period,arcs){
     });
   });
   const sum=rows.reduce((s,r)=>s+r.weight,0);
-  return rows.map(r=>({...r,trips:r.weight*PERIODS[period][1]/sum}));
+  return rows.map(r=>({...r,trips:r.weight*tripCount/sum}));
 }
 function assignment(arcs,od){
   const adj=adjacency(arcs), groups=new Map();
@@ -88,12 +88,14 @@ function assignment(arcs,od){
 }
 function simulate(spec){
   if(!Object.hasOwn(SEGMENTS,spec.segment)||!Object.hasOwn(CHANGES,spec.change)||!Object.hasOwn(PERIODS,spec.period))throw Error('Choose a listed scenario.');
+  const tripCount=spec.tripCount ?? PERIODS[spec.period][1];
+  if(!Number.isSafeInteger(tripCount)||tripCount<=0)throw Error('Enter a positive whole number of trips.');
   const target=NETWORK.links.find(l=>l.id===spec.segment);
   if(spec.change==='bus'&&!(spec.segment==='472212637-0'&&target.oneway&&target.taggedLanes>=2))throw Error('The bus-lane scenario requires the selected multi-lane Jalan Mesui approach.');
-  const baseGraph=graph(),od=demand(spec.period,baseGraph),base=assignment(baseGraph,od),after=assignment(graph(spec),od);
+  const baseGraph=graph(),od=demand(spec.period,baseGraph,tripCount),base=assignment(baseGraph,od),after=assignment(graph(spec),od);
   const links=NETWORK.links.map(l=>{
     const before=base.volumes[l.id]||0,post=after.volumes[l.id]||0;
     return {...l,before,after:post,delta:post-before};
   });
-  return {spec:{...spec},base,after,links,trips:PERIODS[spec.period][1]};
+  return {spec:{...spec},base,after,links,trips:tripCount};
 }

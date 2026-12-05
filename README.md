@@ -4,7 +4,7 @@ A street-change simulator for five selected segments in Bukit Bintang, Kuala Lum
 
 ## Run
 
-From the project directory:
+Run from the project directory with Python and Node.js on your PATH.
 
 ```sh
 python3 -m venv .venv
@@ -16,17 +16,24 @@ Open **http://127.0.0.1:8766**. To use an existing OpenAI key, supply the server
 
 ## Workflow
 
-1. **Planning intent agent** uses the OpenAI Agents SDK to extract the street, intervention, time period and unresolved details into a typed proposal.
-2. **Kuala Lumpur network reviewer agent** receives that proposal, the original question and the local segment catalogue. It calls one of two SDK function tools. The clarification tool requests missing information. The simulation tool validates the exact OSM segment and scenario, then runs the local assignment engine on the server.
-3. **Results** appear automatically when the simulation tool returns. The deterministic Frank–Wolfe solver assigns identical demand to the baseline and scenario networks. A template produces the numerical briefing. The SDK orchestrates both agents directly. LangGraph is not a dependency. Manual controls and the file-mode parser use the same solver in the browser.
+1. **Intent.** OpenAI extracts the street, intervention, demand period and missing details into a typed proposal.
+2. **Validation and clarification.** Python resolves the exact block from the local catalogue. LangGraph checkpoints the draft and pauses when a detail is missing. The browser sends the reply with the same thread and interrupt IDs.
+3. **Assignment.** The existing JavaScript Frank–Wolfe solver runs the baseline and scenario against the same demand. In OpenAI mode the server runs it through Node.js. The offline browser uses the same solver.
+4. **Reporting.** A single OpenAI structured call writes a headline and qualitative findings linked to evidence IDs. The app supplies the exact numbers and required qualifications. Computed findings remain available if the Reporter call fails. **Ask about these results** uses the saved runs.
+
+LangGraph owns the active planning threads and their results in server memory. Restarting the server clears the checkpoints. The offline workflow uses browser state.
+
+## Compare another arrangement
+
+Open **Compare a feasible alternative** under **Impact briefing**. Test another supported edit on the same segment and profile, or choose **Start one hour earlier** and enter the estimated trips for that hour. The earlier-hour comparison keeps the same relative origin–destination weights and recomputes both the baseline and the intervention using the supplied trip count. The briefing compares the added seconds per trip and the largest increase on a receiving segment for both arrangements. Use it as a sensitivity test until earlier-hour traffic inputs are verified.
 
 ## Guided tests
 
-Use the guided questions below the results or type them yourself. Select **Analyze question**. If prompted, enter an answer under **Your clarification** and submit. Inspect **Model details** or **Export briefing** once the map updates.
+Use **More examples** or type into the composer and send the question. If prompted, reply in the same composer. You can also pick a block on the map, review its intervention and demand period, then choose **Run scenario**. Inspect the map layers or use **Run details**, **Copy briefing**, and **Export briefing** to review the result. **Ask about this result** includes preset questions and a free-text Reporter form for connected runs.
 
 | Question | What to check |
 |---|---|
-| Could we use Jalan Alor for a marathon on Saturday midday? | Expect a question about car access. Reply “Reserve the block exclusively for runners.” The reviewer can then run the closure scenario. |
+| Could we use Jalan Alor for a marathon on Saturday midday? | Expect a question about car access. Reply “Reserve the block exclusively for runners.” The same thread then runs the closure scenario. |
 | Close Jalan Alor on weekends. | Weekend midday, 2,400 synthetic trips. The highlighted segment falls from about 375 vehicles/hour to zero. Network travel time rises from 47.19 to 52.07 vehicle-hours. |
 | Convert one lane of Jalan Mesui to a bus lane in the morning peak. | Morning peak, 3,600 synthetic trips. The mapped one-way segment has two tagged lanes. The edit reserves one. The network-wide time change rounds to zero at the displayed precision. |
 | Limit Jalan Bedara to 20 km/h in the evening peak. | Evening peak. Modelled segment flow falls from about 470 to 438 vehicles/hour. |
@@ -42,4 +49,4 @@ Results describe first-pass scenarios on this extract. No observed traffic count
 
 ## Verify
 
-`node tools/test.cjs` checks all 64 supported combinations for convergence, zero closed-link flow and per-node flow conservation. The catalogue limits bus-lane conversion to the selected Jalan Mesui segment.
+`node tools/test.cjs` checks all 64 supported combinations for convergence, zero closed-link flow, per-node flow conservation and the earlier-hour evidence. `.venv/bin/python -m unittest tools.test_workflow` verifies clarification, comparison and follow-up against the real solver and a fake OpenAI response. The catalogue limits bus-lane conversion to the selected Jalan Mesui segment.

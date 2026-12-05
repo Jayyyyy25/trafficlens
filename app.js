@@ -21,10 +21,14 @@ for (const l of [...NETWORK.links].sort((a, b) => a.name.localeCompare(b.name)))
 const readSpec = () => Object.fromEntries(['segment', 'change', 'period'].map(k => [k, $(k).value]));
 let result, sourceQuestion = '',
   conversation = '',
+  pendingClarification = null,
+  resultThread = null,
   busy = false,
   ai = false,
   layer = 'Impact',
-  report = '';
+  report = '',
+  findings = [],
+  headline = '';
 let showingResult = false,
   inspected = '',
   sampleResult;
@@ -40,6 +44,7 @@ function turn(kind, message) {
 
 function clearFollowup() {
   conversation = '';
+  pendingClarification = null;
   $('cancelReply').hidden = true;
   $('question').placeholder = 'Describe a street change…';
   $('promptLabel').textContent = 'Planning question';
@@ -47,7 +52,7 @@ function clearFollowup() {
 
 function setBusy(value) {
   busy = value;
-  for (const id of ['question', 'interpret', 'run', 'segment', 'change', 'period', 'clear', 'suggest', 'revise', 'fresh', 'sample', 'previewHere', 'cancelReply']) $(id).disabled = value;
+  for (const id of ['question', 'interpret', 'run', 'segment', 'change', 'period', 'clear', 'suggest', 'revise', 'fresh', 'sample', 'previewHere', 'cancelReply', 'compare', 'alternative', 'earlier-trips', 'report-followup', 'ask-reporter']) $(id).disabled = value;
   document.querySelectorAll('#examples button').forEach(b => b.disabled = value);
   $('composer').setAttribute('aria-busy', String(value));
 }
@@ -127,6 +132,8 @@ $('fresh').onclick = () => {
   $('question').value = '';
   $('welcome').hidden = false;
   showingResult = false;
+  resultThread = null;
+  $('report-question').hidden = true;
   inspected = '';
   $('inspect').value = '';
   $('change').value = 'closure';
@@ -148,7 +155,7 @@ document.querySelectorAll('dialog .dismiss').forEach(b => b.onclick = () => b.cl
 const modeReady = location.protocol.startsWith('http') ?
   fetch('/api/status').then(r => r.json()).then(s => {
     ai = s.ai === true;
-    $('mode').textContent = ai ? 'Connected analysis' : 'Local analysis'
+    $('mode').textContent = ai ? 'LangGraph · OpenAI analysis' : 'Local analysis'
   }).catch(() => {}) :
   Promise.resolve();
 
@@ -177,6 +184,21 @@ function localIntent(text) {
   };
 }
 
+async function requestWorkflow(payload) {
+  const response = await fetch('/api/analyze', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload)
+  });
+  const outcome = await response.json();
+  if (!response.ok) {
+    const error = new Error(outcome.error || outcome.clarification || 'The analysis could not finish.');
+    error.expired = response.status === 409;
+    throw error;
+  }
+  return outcome;
+}
+
 $('composer').onsubmit = async event => {
   event.preventDefault();
   if (busy) return;
@@ -198,17 +220,9 @@ $('composer').onsubmit = async event => {
     await modeReady;
     let outcome;
     if (ai) {
-      const response = await fetch('/api/analyze', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          question: q
-        })
-      });
-      if (!response.ok) throw Error('Analysis could not finish. Retry or select a street on the map.');
-      outcome = await response.json();
+      outcome = await requestWorkflow(pendingClarification
+        ? {action: 'resume', ...pendingClarification, question: text}
+        : {action: 'analyze', question: text});
     } else {
       try {
         outcome = {
@@ -221,19 +235,24 @@ $('composer').onsubmit = async event => {
       }
     }
     if (outcome.clarification) {
-      conversation = q + '\nReviewer: ' + outcome.clarification;
+      if (ai) {
+        pendingClarification = {thread_id: outcome.thread_id, interrupt_id: outcome.interrupt_id};
+      } else {
+        conversation = q + '\nReviewer: ' + outcome.clarification;
+      }
       $('cancelReply').hidden = false;
       turn('assistant', outcome.clarification);
       $('question').placeholder = 'Reply to the clarification…';
       $('promptLabel').textContent = 'Your clarification';
       $('feedback').textContent = showingResult ? 'The map still shows the previous run.' : 'Awaiting your clarification.';
     } else {
-      applyResult(outcome.result, q);
+      applyResult(outcome.result, outcome.question || q, {workflow: outcome});
       clearFollowup();
       $('feedback').textContent = 'Analysis complete.';
     }
     $('question').value = '';
   } catch (e) {
+    if (e.expired) clearFollowup();
     $('feedback').textContent = e.message
   } finally {
     setBusy(false);
@@ -246,21 +265,27 @@ $('question').onkeydown = e => {
     $('composer').requestSubmit()
   }
 };
-$('preview').onsubmit = e => {
-  e.preventDefault();
+$('preview').onsubmit = async event => {
+  event.preventDefault();
   if (busy || !$('segment').value) return;
+  const spec = readSpec();
+  setBusy(true);
+  $('feedback').textContent = 'Running the selected scenario…';
   try {
-    const spec = readSpec(),
-      next = simulate(spec);
+    await modeReady;
+    const outcome = ai
+      ? await requestWorkflow({action: 'manual', spec})
+      : {result: simulate(spec)};
     turn('event', 'Selected on map · ' + SEGMENTS[spec.segment][0]);
-    applyResult(next, '');
+    applyResult(outcome.result, '', {workflow: outcome});
     clearFollowup();
     $('feedback').textContent = 'Scenario complete.';
   } catch (error) {
-    $('feedback').textContent = error.message
+    $('feedback').textContent = error.message;
+  } finally {
+    setBusy(false);
   }
 };
-
 
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -565,17 +590,128 @@ function render() {
     d.className = l.delta > 0 ? 'gain' : 'loss';
   }
   if (!ranked.length) $('rows').insertRow().insertCell().textContent = 'All segment changes are below 0.5 veh/h.';
-  const top = [...links].sort((a, b) => b.delta - a.delta)[0];
-  const brief = 'With ' + fmt(trips) + ' synthetic car trips held fixed, the change ' + (after.minutes >= base.minutes ? 'adds ' : 'saves ') + fmt(Math.abs(after.minutes - base.minutes) / trips * 60, 2) + ' seconds per trip on average. ' + (top.delta >= .5 ? top.name + ' (' + limits(top) + ') sees the largest increase, about ' + fmt(top.delta) + ' additional vehicles per hour.' : 'No segment gains as much as one vehicle per hour after rounding to the nearest vehicle.') + ' These estimates cover travel within the extract. Through traffic, time-specific access rules, mode shifts, transit benefits and junction queues are outside the model.';
-  $('brief').textContent = brief;
   const target = links.find(l => l.id === spec.segment);
   const audit = ['Target OSM way ' + target.way + ' / segment ' + target.id, 'Direction: ' + (target.oneway ? 'one-way' : 'both directions'), 'Edit: ' + CHANGES[spec.change] + ' on ' + fmt(target.meters, 1) + ' m', 'Lane input: ' + (target.taggedLanes ? target.taggedLanes + ' tagged lanes' : '1 assumed lane per direction'), 'Demand: ' + fmt(trips) + ' trips across 12 synthetic zones', 'Gravity weights: exp(−0.35 × free-flow minutes)', 'Capacity: 500 veh/h/lane local; 850 secondary', 'Free-flow speed: 30 km/h local; 45 secondary', 'Congestion: BPR α=0.15, β=4', 'Solver: Frank–Wolfe, target gap ' + GAP + ', cap ' + LIMIT, 'Baseline: ' + base.iter + ' iterations, gap ' + base.gap.toExponential(3), 'Scenario: ' + after.iter + ' iterations, gap ' + after.gap.toExponential(3), 'Convergence measures numerical fit, not forecast accuracy.'].join('\n');
   $('audit').textContent = audit;
-  report = ['# TrafficLens | ' + title, sourceQuestion ? 'Planning question: ' + sourceQuestion : 'Configured scenario', $('subtitle').textContent, '## Results', ...metrics.map(([n, a, b, u, d]) => n + ': ' + fmt(b, d) + ' → ' + fmt(a, d) + ' ' + u), brief, '## Largest traffic shifts', ...ranked.map(l => l.name + ' (' + limits(l) + '): ' + fmt(l.before) + ' → ' + fmt(l.after) + ' veh/h'), '## Model and provenance', audit, 'External: © OpenStreetMap contributors (ODbL). Historical geometry, road names, directions, classes and available lane tags. Bukit Bintang, Kuala Lumpur, Malaysia. Latest extract edit December 2026.', SOURCE, 'https://www.openstreetmap.org/copyright', 'Synthetic: all demand, zones, weights, period totals, default lanes, speeds and capacity assumptions. No observed counts or calibration.', 'Computed: all before/after flow, time and distance metrics.', 'Method reference: ' + METHOD].join('\n\n');
+  report = ['# TrafficLens | ' + title, sourceQuestion ? 'Planning question: ' + sourceQuestion : 'Configured scenario', $('subtitle').textContent, '## Results', ...metrics.map(([n, a, b, u, d]) => n + ': ' + fmt(b, d) + ' → ' + fmt(a, d) + ' ' + u), '## Largest traffic shifts', ...ranked.map(l => l.name + ' (' + limits(l) + '): ' + fmt(l.before) + ' → ' + fmt(l.after) + ' veh/h'), '## Model and provenance', audit, 'External: © OpenStreetMap contributors (ODbL). Historical geometry, road names, directions, classes and available lane tags. Bukit Bintang, Kuala Lumpur, Malaysia. Latest extract edit December 2026.', SOURCE, 'https://www.openstreetmap.org/copyright', 'Synthetic: all demand, zones, weights, period totals, default lanes, speeds and capacity assumptions. No observed counts or calibration.', 'Computed: all before/after flow, time and distance metrics.', 'Method reference: ' + METHOD].join('\n\n');
 }
 
+function showBriefing(briefing) {
+  const {evidence, ai: generated} = briefing;
+  const selected = new Map((briefing.findings || []).map(finding => [finding.evidence_id, finding.explanation]));
+  headline = briefing.headline || '';
+  $('report-headline').textContent = headline;
+  $('report-headline').hidden = !headline;
+  findings = orderedFindings(evidence, generated ? [...selected.keys()] : Object.keys(evidence)).map(id => {
+    const explanation = selected.get(id);
+    return explanation ? `${explanation} ${evidence[id]}` : evidence[id];
+  });
+  $('findings').replaceChildren(...findings.map(text => {
+    const item = document.createElement('li');
+    item.textContent = text;
+    return item;
+  }));
+  $('report-status').textContent = generated ? 'OpenAI Reporter · verified simulation figures' : 'Computed findings';
+}
+
+function fullReport() {
+  return [report, '## Impact findings', headline, findings.map(text => '- ' + text).join('\n')]
+    .filter(Boolean).join('\n\n');
+}
+
+function resetComparison() {
+  const options = Object.entries(CHANGES).filter(([change]) =>
+    change !== result.spec.change && (change !== 'bus' || result.spec.segment === '472212637-0')
+  );
+  $('alternative').replaceChildren(
+    new Option('Start one hour earlier', 'earlier'),
+    ...options.map(([id, label]) => new Option(label, id))
+  );
+  $('earlier-input').hidden = false;
+  $('earlier-trips').value = '';
+  $('compare-controls').open = false;
+}
+
+$('alternative').onchange = () => {
+  $('earlier-input').hidden = $('alternative').value !== 'earlier';
+};
+
+$('compare').onclick = async () => {
+  if (busy) return;
+  const change = $('alternative').value;
+  const earlier = change === 'earlier';
+  const alternative = {change};
+  if (earlier) {
+    const input = $('earlier-trips');
+    if (!input.value || !input.checkValidity() || !Number.isSafeInteger(input.valueAsNumber)) {
+      input.setCustomValidity('Enter a positive whole-number trip estimate for the earlier hour.');
+      input.reportValidity();
+      input.setCustomValidity('');
+      return;
+    }
+    alternative.trip_count = input.valueAsNumber;
+  }
+
+  setBusy(true);
+  $('report-status').textContent = 'Running the alternative…';
+  try {
+    await modeReady;
+    if (ai) {
+      const outcome = await requestWorkflow(resultThread
+        ? {action: 'compare', thread_id: resultThread, alternative}
+        : {action: 'manual', spec: result.spec, alternative});
+      resultThread = outcome.thread_id;
+      $('report-question').hidden = false;
+      showBriefing(outcome.report);
+      if (outcome.comparison_error) $('report-status').textContent = outcome.comparison_error;
+    } else {
+      const spec = earlier
+        ? {...result.spec, tripCount: alternative.trip_count}
+        : {...result.spec, change};
+      const evidence = briefingEvidence(result, {
+        run: simulate(spec), earlier,
+        label: earlier ? 'One hour earlier under the supplied demand estimate' : CHANGES[change]
+      });
+      showBriefing({evidence});
+    }
+  } catch (error) {
+    if (error.expired) {
+      resultThread = null;
+      $('report-question').hidden = true;
+    }
+    $('report-status').textContent = error.message;
+  } finally {
+    setBusy(false);
+  }
+};
+
+$('report-question').onsubmit = async event => {
+  event.preventDefault();
+  const question = $('report-followup').value.trim();
+  if (busy || !resultThread || !question) return;
+  $('topicsDialog').close();
+  turn('user', question);
+  setBusy(true);
+  $('report-status').textContent = 'Reporter is reviewing the saved results…';
+  try {
+    const outcome = await requestWorkflow({action: 'explain', thread_id: resultThread, question});
+    showBriefing(outcome.report);
+    $('report-followup').value = '';
+    $('report-headline').closest('.briefing').scrollIntoView({block: 'nearest'});
+  } catch (error) {
+    if (error.expired) {
+      resultThread = null;
+      $('report-question').hidden = true;
+    }
+    $('report-status').textContent = error.message;
+    $('feedback').textContent = error.message;
+  } finally {
+    setBusy(false);
+  }
+};
+
 function applyResult(next, question, {
-  sample = false
+  sample = false, workflow = null
 } = {}) {
   $('draftNotice')?.remove();
   const card = $('results');
@@ -586,6 +722,7 @@ function applyResult(next, question, {
     card.before(previous);
   }
   result = next;
+  resultThread = workflow?.thread_id || null;
   sourceQuestion = question;
   showingResult = true;
   inspected = '';
@@ -598,12 +735,17 @@ function applyResult(next, question, {
   $('samplelabel').hidden = !sample;
   $('messages').append(card);
   render();
+  resetComparison();
+  $('report-followup').value = '';
+  $('report-question').hidden = !resultThread;
+  showBriefing(workflow?.report || {evidence: briefingEvidence(result)});
   updateSurface();
   revealSegment(next.spec.segment);
   const thread = $('thread');
   thread.scrollTop += card.getBoundingClientRect().top - thread.getBoundingClientRect().top - 20;
 }
 $('sample').onclick = () => {
+  clearFollowup();
   applyResult(sampleResult, '', {
     sample: true
   });
@@ -611,14 +753,14 @@ $('sample').onclick = () => {
 };
 $('copy').onclick = async () => {
   try {
-    await navigator.clipboard.writeText(report);
+    await navigator.clipboard.writeText(fullReport());
     $('feedback').textContent = 'Briefing copied.'
   } catch {
     $('feedback').textContent = 'Clipboard unavailable. Use Export briefing to save the Markdown file.'
   }
 };
 $('export').onclick = () => {
-  const url = URL.createObjectURL(new Blob([report], {
+  const url = URL.createObjectURL(new Blob([fullReport()], {
     type: 'text/markdown;charset=utf-8'
   }));
   const a = document.createElement('a');
