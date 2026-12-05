@@ -5,8 +5,49 @@ function streetKey(text) {
     .replace(/\bjln\b/g,'jalan').replace(/\blrg\b/g,'lorong')
     .replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 }
+function offlineCapacityReduction(turn, previousQuestion) {
+  // "By 25%" removes a quarter; "to 25%" leaves a quarter. A bare 50%
+  // capacity is the one value for which the two interpretations coincide.
+  const amount = '(half|(?:\\d+(?:\\.\\d+)?)\\s*(?:%|per cent\\b|percent\\b))';
+  const asPercent = value => value === 'half' ? 50 : parseFloat(value);
+  const remaining = new RegExp('\\b(?:to|at|keep|retain|leave)\\s+(?:only\\s+)?'+amount);
+  const reduction = new RegExp('\\bby\\s+'+amount+'|'+amount+'\\s*(?:(?:car|road|vehicle)\\s+)?(?:capacity\\s+)?(?:cut|reduction|decrease|less capacity)\\b');
+  const shortAnswer = new RegExp('^(?:(?:by|to|at)\\s+)?'+amount+'[.!]?$');
+  for (const clause of turn.split(/[;\n]|[.!?](?!\d)/)) {
+    const part = clause.trim();
+    if (!/\bcapacity\b/.test(part) && !shortAnswer.test(part)) continue;
+    const quantities = part.match(new RegExp(amount, 'g')) || [];
+    if (quantities.length > 1) return null;
+    const kept = part.match(remaining);
+    if (kept) return 100-asPercent(kept[1]);
+    const cut = part.match(reduction);
+    if (cut) return asPercent(cut[1] || cut[2]);
+    if (/\bhalv(?:e|ed|ing)\s+(?:(?:the|road|car|traffic|vehicle|effective)\s+)*capacity\b/.test(part) ||
+        /\b(?:half|50\s*(?:%|per cent|percent))\s+(?:(?:of|the|car|road|vehicle|traffic|normal|original)\s+)*capacity\b/.test(part)) return 50;
+    if (shortAnswer.test(part) && /^by what percentage should effective car capacity decrease\?$/i.test(previousQuestion))
+      return asPercent(part);
+  }
+  return null;
+}
+function offlineChanges(text, event) {
+  const changes=[];
+  if(/exclusively for (?:marathon )?runners|runners[- ]only|no cars|all cars diverted|car[- ]free|pedestrian.only|\b(clos(e|ure|ing|ed)|pedestrianis\w*|pedestrianiz\w*|shut|shutting)\b/.test(text))changes.push('closure');
+  if(/\bbus[- ]lane\b|\b(?:reserve|dedicate|convert)\s+(?:a|one|1)\s+lane\b[^.?!]{0,160}\b(?:for buses|for bus use|to bus use)\b/.test(text))changes.push('bus');
+  if(/\bcapacity\b/.test(text)&&!/(increase|expand)/.test(text))changes.push('capacity');
+  if(/\d\s*(?:km\/h|kmh|kph)/.test(text) && (!event || /\b(cap|limit|speed cap|speed limit)\b/.test(text)))changes.push('speed');
+  if(!changes.length && (/\bbaseline\b/.test(text)||!event&&/\b(flow|volume|traffic level)\b/.test(text)))changes.push('baseline');
+  return changes;
+}
 function offlinePlan(conversation, catalogue) {
-  const q=conversation.toLowerCase().replace(/^reviewer:.*$/gm,'');
+  const messages=conversation.toLowerCase().split(/^(reviewer|planner):[ \t]*/gm);
+  const turns=[{text:messages[0].trim(),previousQuestion:''}];
+  let previousQuestion='';
+  for(let i=1;i<messages.length;i+=2){
+    const text=messages[i+1].trim();
+    if(messages[i]==='reviewer')previousQuestion=text;
+    else turns.push({text,previousQuestion});
+  }
+  const q=turns.map(turn=>turn.text).join('\n');
   const clean=' '+streetKey(q)+' ';
   if(/\b(live|real.time|right now|permit|safety|accidents?|weather)\b/.test(q))
     return {answer:'The workspace contains mapped roads and modelled car traffic. Live conditions, accident records, permits and safety assessments require separate evidence.'};
@@ -28,24 +69,25 @@ function offlinePlan(conversation, catalogue) {
     selected=longest[0];if(longest.length>1)multi=longest;
   }
   const periods=Object.entries({weekend:/weekend|saturday|sunday/,am:/morning|am peak/,pm:/evening|pm peak/,offpeak:/off.?peak/}).filter(([,pattern])=>pattern.test(q));
-  const speed=q.match(/\b(\d+(?:\.\d+)?)\s*(?:km\/h|kmh|kph)/);
-  const percentage=q.match(/\b(\d+(?:\.\d+)?)\s*(?:%|percent)/);
-  const changes=[];
-  if(/exclusively for (?:marathon )?runners|no cars|all cars diverted|pedestrian.only|\b(clos(e|ure|ing|ed)|pedestrianis\w*|pedestrianiz\w*|shut|shutting)\b/.test(q))changes.push('closure');
-  if(/\bbus[- ]lane\b|\b(?:reserve|dedicate|convert)\s+(?:a|one|1)\s+lane\b[^.?!]{0,160}\b(?:for buses|for bus use|to bus use)\b/.test(q))changes.push('bus');
-  if(/half|halv\w*|capacity/.test(q)&&!/(increase|expand)/.test(q))changes.push('capacity');
-  if(speed)changes.push('speed');
-  if(!changes.length&&/\b(flow|baseline|volume|traffic level)\b/.test(q))changes.push('baseline');
-  if(changes.length!==1||/\b(rolling|instead|except|not|don't|mph)\b/.test(q))
+  const event=/\b(marathon|race|runners?|festival|parade|event|market)\b/.test(q);
+  const action=turns.map(turn=>({text:turn.text,changes:offlineChanges(turn.text,event)})).findLast(turn=>turn.changes.length);
+  const changes=action?.changes || [], actionText=action?.text || '';
+  const negative=/\b(?:not|don't|don’t|cannot|can't|can’t|never|without|avoid)\b|\bno\s+(?:(?:full|road|street|capacity)\s+)*(?:closure|reduction|cut)\b/;
+  const partial=/\bpartial(?:ly)?\b|\b(?:one|a|single|half)\s+(?:of the\s+)?lanes?\b/;
+  if(changes.length!==1||negative.test(actionText)||negative.test(turns.at(-1).text)||/\b(rolling|except|mph)\b/.test(q) ||
+      changes[0]==='closure' && partial.test(actionText))
     return {clarification:'What single change to car access should I model? Specify a closure, capacity reduction, speed cap or reserved bus lane.'};
   if(periods.length!==1)return {clarification:'Which one-hour demand profile should I use: weekday morning peak, evening peak, off-peak or weekend midday?'};
   const spec={segment:selected,change:changes[0],period:periods[0][0]};
   if(multi.length)spec.segments=multi;
   if(spec.change==='bus'&&!busEligible(selected))return {clarification:'Mapped lane counts do not support bus-lane conversion along this entire selection. Choose an eligible segment or specify a capacity reduction.'};
-  if(spec.change==='speed')spec.value=Number(speed[1]);
+  if(spec.change==='speed')spec.value=Number(actionText.match(/\b(\d+(?:\.\d+)?)\s*(?:km\/h|kmh|kph)/)[1]);
   if(spec.change==='capacity'){
-    if(!percentage&&!/half|halv\w*/.test(q))return {clarification:'By what percentage should effective car capacity decrease?'};
-    spec.value=percentage?Number(percentage[1]):50;
+    const quantityTurn=turns.findLast(turn=>/\bcapacity\b|%|\b(?:percent|per cent|half)\b/.test(turn.text));
+    const value=offlineCapacityReduction(quantityTurn.text,quantityTurn.previousQuestion);
+    if(value===null)return {clarification:'By what percentage should effective car capacity decrease?'};
+    if(value<1||value>99)return {clarification:'Specify a capacity reduction from 1% to 99%, or request a full closure.'};
+    spec.value=value;
   }
   return {spec};
 }

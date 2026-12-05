@@ -5,7 +5,9 @@
 <main id="workspace">
 <section class="intro"><div><div class="eyebrow"><b></b> KUALA LUMPUR · P.120</div><h1>Scenario workspace</h1><p>Explore road conditions and test traffic changes across the Bukit Bintang parliamentary constituency.</p></div><button class="outline" id="export" disabled>↓ &nbsp; Export briefing</button></section>
 <div class="workgrid"><aside class="card builder"><div class="sectionlabel"><span class="square">⌁</span> SCENARIO BUILDER</div><h2>Ask about a road</h2>
-<small id="mode" role="status">Checking analysis mode…</small><label for="question">Planning question</label><textarea id="question" maxlength="600" placeholder="Ask about a street, traffic flows, or the effect of a proposed change."></textarea><div id="followup" hidden><label for="answer">Your clarification</label><textarea id="answer" maxlength="600"></textarea></div>
+<small id="mode" role="status">Checking analysis mode…</small><label for="question">Planning question</label><textarea id="question" maxlength="600" placeholder="Ask about a street, traffic flows, or the effect of a proposed change."></textarea>
+<div id="clarification-history" hidden><dl id="clarification-list"></dl><button type="button" class="textbtn" id="edit-clarification">Edit last reply</button></div>
+<div id="followup" hidden><p id="followup-prompt" role="status"></p><label for="answer">Your clarification</label><textarea id="answer" aria-describedby="followup-prompt" maxlength="600"></textarea></div>
 <button class="primary" id="interpret">Analyze question →</button><small class="feedback" role="status" id="feedback"></small>
 <details id="manual"><summary>Manual scenario controls</summary><label for="segment">Street segment</label><input id="roadsearch" list="roadnames" autocomplete="off" placeholder="Search mapped streets" aria-label="Search mapped streets"><datalist id="roadnames"></datalist><select id="segment" aria-label="Street or individual segment"></select><small id="bounds"></small>
 <label for="change">Intervention</label><select id="change"></select><label id="valuewrap" hidden><span id="valuelabel"></span><input type="number" id="value" step="any" required></label><label for="period">Demand period</label><select id="period"></select>
@@ -23,6 +25,7 @@
     <div class="sectionlabel" id="report-origin">PLANNING BRIEF</div>
     <h2 id="title"></h2>
     <p id="subtitle"></p>
+    <p id="report-clarification" hidden></p>
     <div class="report-summary"><h3>What changes</h3><p id="brief"></p></div>
   </div>
   <div id="metrics" class="metrics"></div>

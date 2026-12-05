@@ -34,3 +34,8 @@
 .workflow-record li strong { display: block; font-size: 13px; }
 .workflow-record li small { display: block; margin-top: 3px; font-size: 12px; overflow-wrap: anywhere; }
 #agent-briefing { color: var(--ink); font-size: 14px; white-space: pre-line; }
+#clarification-history, #followup-prompt { border-left: 3px solid #43836f; padding-left: 10px; margin: 12px 0; }
+#clarification-list { margin: 0; font-size: 13px; }
+#clarification-list dt, #followup-prompt { color: var(--muted); }
+#clarification-list dd { margin: 3px 0 8px; font-weight: 600; }
+#clarification-list dd, #report-clarification { white-space: pre-wrap; overflow-wrap: anywhere; }

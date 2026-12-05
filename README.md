@@ -63,7 +63,7 @@ Open **Test cases**, select **Load test question**, then **Analyze question**. L
 | Two-road event | Close Jalan Imbi and Jalan Sultan Ismail together, weekend midday, 2,400 trips. Peak flow across 152 segments falls from 192 to 0. Time 162.10 → 168.02 vehicle-hours. | A segment on Jalan Bukit Bintang gains about 169 vehicles/h. About 71.89 requested trips lose a connected route. |
 | Existing traffic | Jalan Pudu, unchanged morning network, 3,600 trips. Busiest of 79 selected segments carries about 245 vehicles/h. | This question asks only for the baseline. The map shows estimated volumes. |
 | Landmark lookup | Ask which roads are near Pavilion Kuala Lumpur. Jalan Raja Chulan is about 78 m away, Jalan Conlay 81 m and Jalan Bukit Bintang 114 m. | These approximate distances come from mapped geometry. There is no traffic assignment. |
-| Clarify the event | Ask to use Jalan Alor for a marathon on Saturday midday. Reply “Reserve the entire mapped street exclusively for runners.” | The first turn asks about car access. The second can run the same closure as Weekend event. |
+| Clarify the event | Ask to use Jalan Alor for a marathon on Saturday midday. Reply “Reserve the entire mapped street exclusively for runners.” | The first turn asks about car access. The runners-only reply gives the Weekend event closure. Alternatively, reply “50 percent capacity”. On the busiest segment, assumed capacity falls from 500 to 250 vehicles/hour and modelled flow stays at 9.68. The briefing keeps your reply alongside the result. |
 | Check a source | Ask whether flows are measured or generated. Expect OSM and DOSM map sources, synthetic trip demand and calculated flows. | A provenance question takes the information branch of the graph. |
 
 ### Reproducing the checks
@@ -75,7 +75,7 @@ node tools/test.cjs
 .venv/bin/python -m unittest discover -s tools -p 'test_*.py'
 ```
 
-With the server running and its OpenAI key configured, this command sends all eleven visible questions through the real HTTP endpoint and also answers the marathon clarification. It makes billable OpenAI requests. To check one example, append `--case "Speed management"`.
+With the server running and its OpenAI key configured, this command sends all eleven visible questions through the real HTTP endpoint and tests two replies to the marathon clarification (half capacity and a full closure). It makes billable OpenAI requests. To check one example, append `--case "Speed management"`.
 
 ```sh
 .venv/bin/python tools/check_live.py

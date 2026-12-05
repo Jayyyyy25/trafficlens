@@ -285,11 +285,18 @@ def simulation_evidence(result, guidance):
     before, after = result["base"], result["after"]
     flow = max(result["links"], key=lambda link: abs(link["delta"]))
     records = {"mechanism": guidance["rule"], "demand": demand}
+    total_change_seconds = (after["minutes"] - before["minutes"]) * 60
     if before["servedTrips"] > 0 and after["servedTrips"] > 0:
         base_mean = before["minutes"] * 60 / before["servedTrips"]
         post_mean = after["minutes"] * 60 / after["servedTrips"]
         diff = post_mean - base_mean
-        if diff == 0:
+        if (flow["delta"] == 0 and abs(after["servedTrips"] - before["servedTrips"]) <= 0.001
+                and 0 < abs(total_change_seconds) < 0.01):
+            records["time"] = (
+                f"Across all {after['servedTrips']:,.0f} completed trips, total driving time "
+                "changes by less than 0.01 seconds."
+            )
+        elif diff == 0:
             records["time"] = f"Average completed-trip time stays at {base_mean:.2f} seconds in both runs."
         elif abs(diff) < 0.01:
             records["time"] = (
@@ -302,7 +309,7 @@ def simulation_evidence(result, guidance):
                 f"of {abs(diff):.2f} seconds per trip."
             )
     if flow["delta"] == 0:
-        records["flow"] = "Every mapped segment carries exactly the same assigned hourly flow in both runs."
+        records["flow"] = "Each road segment keeps its own baseline traffic volume."
     elif abs(flow["delta"]) >= 0.05:
         direction = "increased" if flow["delta"] > 0 else "decreased"
         records["flow"] = (

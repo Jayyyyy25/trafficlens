@@ -23,6 +23,42 @@ class BukitBintangWorkflow(unittest.TestCase):
         _, question = verify_request(proposal(), planner_turns(history + "\nPlanner: No cars during that hour."))
         self.assertIsNone(question)
 
+    def test_event_edit_requires_evidence_for_the_specific_change(self):
+        marathon = "Could we use Jalan Alor for a marathon on Saturday midday?"
+        def permitted(change, value, turns):
+            candidate, question = verify_request(proposal(change=change, value=value), turns)
+            if question:
+                self.assertEqual((candidate.change, candidate.value), ("unclear", None))
+            return question is None
+
+        self.assertTrue(permitted("capacity", 50, [marathon, "50 percent capacity"]))
+        self.assertTrue(permitted("capacity", 50, [marathon, "Halve car capacity."]))
+        self.assertTrue(permitted("capacity", 65, [marathon, "Reduce car capacity to 35%."]))
+        self.assertTrue(permitted("capacity", 35, [marathon, "Reduce car capacity by 35%."]))
+        self.assertTrue(permitted("capacity", 30, ["Maraton di Jalan Alor.", "Kurangkan kapasiti sebanyak 30 peratus."]))
+        self.assertTrue(permitted("closure", None, [marathon, "Close the road to cars."]))
+        self.assertTrue(permitted("closure", None, [marathon, "Tiada kereta."]))
+        self.assertTrue(permitted("closure", None, [marathon, "Reserve the road exclusively for the marathon."]))
+        self.assertTrue(permitted("closure", None, [marathon, "Only runners may use the road."]))
+        self.assertTrue(permitted("capacity", 25, ["Reduce car capacity by 25% for a half marathon."]))
+        self.assertTrue(permitted("capacity", 65, [marathon, "35% capacity", "remaining"]))
+        self.assertTrue(permitted("speed", 20, [marathon, "Cap the speed at 20 km/h."]))
+
+        self.assertFalse(permitted("capacity", 50, [marathon]))
+        self.assertFalse(permitted("capacity", 50, [marathon.replace("a marathon", "a half-marathon")]))
+        self.assertFalse(permitted("capacity", 50, [marathon, "Reduce capacity by 35%."]))
+        self.assertFalse(permitted("capacity", 35, [marathon, "Reduce capacity to 35%."]))
+        self.assertFalse(permitted("capacity", 35, [marathon, "35% capacity."]))
+        _, clarification = verify_request(proposal(change="capacity", value=35), [marathon, "35% capacity."])
+        self.assertIn("removed or the car capacity remaining", clarification)
+        self.assertFalse(permitted("capacity", 50, [marathon, "50 percent of runners are visitors."]))
+        self.assertFalse(permitted("speed", 30, [marathon, "Cap the speed at 20 km/h."]))
+        self.assertFalse(permitted("closure", None, [marathon, "Don't close it to cars."]))
+        self.assertFalse(permitted("closure", None, [marathon, "Close it to cars.", "Actually, keep it open."]))
+        self.assertFalse(permitted("closure", None, [marathon, "Close it or halve capacity?"]))
+        transcript = marathon + "\nReviewer: Close it or reduce capacity by 50%?\nPlanner: Yes."
+        self.assertFalse(permitted("capacity", 50, planner_turns(transcript)))
+
     def test_cross_streets_form_a_bounded_edit(self):
         target, problem = check_proposal(proposal(endpoint_a="Changkat Bukit Bintang",endpoint_b="Jalan Bukit Bintang"))
         self.assertIsNone(problem)

@@ -12,7 +12,8 @@ for(const id of streetIds)$('roadnames').append(new Option(SEGMENTS[id][0]));
 for(const [id,items] of [['change',CHANGES],['period',PERIODS]]){
   for(const [key,value] of Object.entries(items))$(id).add(new Option(Array.isArray(value)?value[0]:value,key));
 }
-let result=null,conversation='',report='',busy=false,previousChange=null;
+let result=null,report='',busy=false,previousChange=null;
+let clarificationTurns=[],pendingPrompt='';
 let retainedScope=null;
 function currentScope(){
   return retainedScope && $('segment').value==='@analyzed' ? retainedScope : {segment:$('segment').value};
@@ -64,9 +65,23 @@ const networkMap=createNetworkMap(id=>{
   showTargets(id);$('manual').open=true;
   $('runstatus').textContent='Map segment selected. Choose a change and demand period.';
 });
-function clearFollowup(){
-  conversation='';$('followup').hidden=true;$('answer').value='';
-  $('interpret').textContent='Analyze question →';
+function setClarifications(turns=[],prompt=''){
+  clarificationTurns=turns;
+  pendingPrompt=prompt;
+  const list=$('clarification-list');
+  list.replaceChildren();
+  for(const turn of turns){
+    const question=document.createElement('dt'),reply=document.createElement('dd');
+    question.textContent=turn.prompt;
+    reply.textContent='Your reply · '+turn.reply;
+    list.append(question,reply);
+  }
+  $('clarification-history').hidden=turns.length===0;
+  $('edit-clarification').hidden=Boolean(prompt);
+  $('followup').hidden=!prompt;
+  $('followup-prompt').textContent=prompt;
+  $('answer').value='';
+  $('interpret').textContent=prompt?'Submit clarification →':'Analyze question →';
 }
 function clearOutput() {
   if(result) networkMap.clear();
@@ -75,11 +90,20 @@ function clearOutput() {
   $('workflow-record').hidden=true;
 }
 $('question').oninput=()=>{
-  clearFollowup();clearOutput();$('feedback').textContent='';$('runstatus').textContent='';
+  setClarifications();clearOutput();$('feedback').textContent='';$('runstatus').textContent='';
+};
+$('edit-clarification').onclick=()=>{
+  const last=clarificationTurns.at(-1);
+  if(!last||busy)return;
+  clearOutput();
+  setClarifications(clarificationTurns.slice(0,-1),last.prompt);
+  $('answer').value=last.reply;
+  $('feedback').textContent='';
+  $('answer').focus();
 };
 function setBusy(value){
   busy=value;
-  for(const id of ['interpret','question','answer','roadsearch','segment','change','value','period'])$(id).disabled=value;
+  for(const id of ['interpret','question','answer','edit-clarification','roadsearch','segment','change','value','period'])$(id).disabled=value;
   document.querySelectorAll('#examples button').forEach(el=>el.disabled=value);
   syncControls();
 }
@@ -117,7 +141,7 @@ function showWorkflow(title,stages){
   $('workflow-title').textContent=title;
   record.hidden=!list.children.length;
 }
-function applyResult(next,question,origin,stages=[]){
+function applyResult(next,question,origin,stages=[],turns=[]){
   if(next.linkFlows){
     const byId=new Map(next.linkFlows.map(([id,before,after])=>[id,[before,after]]));
     next.links=NETWORK.links.map(link=>{
@@ -129,7 +153,7 @@ function applyResult(next,question,origin,stages=[]){
   result=next;
   showTargets(result.spec.segment,result.spec);$('change').value=result.spec.change;$('period').value=result.spec.period;syncControls();
   if(result.spec.value!=null)$('value').value=result.spec.value;
-  report=renderReport(result,question,origin,stages);
+  report=renderReport(result,question,origin,stages,turns);
   $('answercard').hidden=true;$('results').hidden=false;$('export').disabled=false;
   networkMap.show(result);
 }
@@ -145,8 +169,9 @@ async function localSimulation(spec) {
 }
 $('interpret').onclick=async()=>{
   const original=$('question').value.trim(),answer=$('answer').value.trim();
-  if(!original || (conversation&&!answer)){$('feedback').textContent=conversation?'Enter your clarification first.':'Enter a planning question first.';return}
-  const q=conversation?conversation+'\nPlanner: '+answer:original;
+  if(!original || (pendingPrompt&&!answer)){$('feedback').textContent=pendingPrompt?'Enter your clarification first.':'Enter a planning question first.';return}
+  const turns=pendingPrompt?[...clarificationTurns,{prompt:pendingPrompt,reply:answer}]:clarificationTurns;
+  const q=[original,...turns.flatMap(turn=>['Reviewer: '+turn.prompt,'Planner: '+turn.reply])].join('\n');
   if(q.length>4000){$('feedback').textContent='Start a new question summarizing the intended scenario.';return}
   clearOutput();setBusy(true);$('feedback').textContent='Reviewing your question…';
   try{
@@ -168,19 +193,18 @@ $('interpret').onclick=async()=>{
       if(outcome.spec){$('feedback').textContent='Assigning car trips to the network…';outcome={result:await localSimulation(outcome.spec)}}
     }
     if(outcome.clarification){
-      conversation=q+'\nReviewer: '+outcome.clarification;$('followup').hidden=false;
-      $('answer').value='';$('interpret').textContent='Submit clarification →';
-      $('feedback').textContent=outcome.clarification;
+      setClarifications(turns,outcome.clarification);
+      $('feedback').textContent='';
       showWorkflow('Workflow • clarification requested',outcome.stages);
     }else if(outcome.answer){
-      clearFollowup();$('answercard').hidden=false;$('answeredquestion').textContent=original;
+      setClarifications(turns);$('answercard').hidden=false;$('answeredquestion').textContent=original;
       $('answertext').textContent=outcome.answer;$('feedback').textContent='Answered below the map.';
       showWorkflow('Workflow • planning answer',outcome.stages);
       $('answercard').scrollIntoView({behavior:'smooth',block:'nearest'});
     }else{
-      applyResult(outcome.result,q,ai?'OpenAI workflow':'Local interpreter',outcome.stages);
+      applyResult(outcome.result,original,ai?'OpenAI workflow':'Local interpreter',outcome.stages,turns);
       showWorkflow('Workflow • completed analysis',outcome.stages);
-      clearFollowup();$('feedback').textContent='Analysis complete. See the map and briefing.';
+      setClarifications(turns);$('feedback').textContent='Analysis complete. See the map and briefing.';
     }
   }catch(e){$('feedback').textContent=e.message}
   finally{setBusy(false);if(!$('followup').hidden)$('answer').focus()}
@@ -192,7 +216,7 @@ $('run').onclick=async()=>{
     spec.value=$('value').valueAsNumber;
   }
   clearOutput();setBusy(true);$('runstatus').textContent='Assigning car trips to the network…';
-  try{applyResult(await localSimulation(spec),'','Manual simulation');clearFollowup();$('feedback').textContent='Manual scenario computed locally.';$('runstatus').textContent=''}
+  try{applyResult(await localSimulation(spec),'','Manual simulation');setClarifications();$('feedback').textContent='Manual scenario computed locally.';$('runstatus').textContent=''}
   catch(e){$('runstatus').textContent=e.message}finally{setBusy(false)}
 };
 $('export').onclick=()=>{

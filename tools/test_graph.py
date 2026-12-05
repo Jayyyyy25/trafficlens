@@ -94,6 +94,24 @@ class WorkflowGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("affect cars", second["clarification"])
         solver.assert_not_awaited()
 
+    async def test_marathon_capacity_requires_a_planner_supplied_value(self):
+        question = "Could we use Jalan Alor for a marathon on Saturday midday?"
+        candidate = proposal(change="capacity", value=50)
+        with patch.object(workflow, "compute", new_callable=AsyncMock) as solver:
+            for history in (question, question + "\nReviewer: Reduce capacity by 50% or close the road?\nPlanner: Saturday."):
+                outcome = await self.run_graph(history, candidate)
+                self.assertIn("clarification", outcome)
+                self.assertIn("car access unspecified", outcome["stages"][0]["detail"])
+            solver.assert_not_awaited()
+        outcome = await self.run_graph(
+            question + "\nReviewer: How should car access change?\nPlanner: 50 percent capacity",
+            candidate, build=graph.ScenarioParameters(change="capacity", period="weekend", value=50),
+        )
+        self.assertEqual([s["name"] for s in outcome["stages"]], list(graph.AGENT_NAMES.values()))
+        self.assertEqual(outcome["result"]["spec"]["value"], 50)
+        self.assertEqual(outcome["result"]["spec"]["change"], "capacity")
+        self.assertEqual(len(outcome["result"]["targetIds"]), 9)
+
     def test_dataset_coverage_matches_whole_bounded_and_multiple_road_selections(self):
         bounded = proposal(endpoint_a="Changkat Bukit Bintang", endpoint_b="Jalan Bukit Bintang")
         multi = proposal(additional_streets=["Jalan Mesui"])

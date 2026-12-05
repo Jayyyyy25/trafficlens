@@ -1,7 +1,7 @@
 'use strict';
 
 // Build the on-screen brief and its export from the same solver values and wording.
-function renderReport(result, sourceQuestion, origin='Local simulation', stages=[]) {
+function renderReport(result, sourceQuestion, origin='Local simulation', stages=[], turns=[]) {
   const {spec, links, trips, base, after} = result;
   const get = id => document.getElementById(id);
   const text = (id, value) => { get(id).textContent = value; };
@@ -48,6 +48,9 @@ function renderReport(result, sourceQuestion, origin='Local simulation', stages=
   text('report-origin',origin + ' · Planning brief');
   text('title', title);
   text('subtitle', subtitle);
+  const replies=turns.map(turn=>'“'+turn.reply+'”');
+  text('report-clarification',replies.length?(replies.length===1?'Your clarification':'Your clarifications')+' · '+replies.join(' · '):'');
+  get('report-clarification').hidden=!replies.length;
 
   const delta = (link) => link.after - link.before;
   const peak = affected.reduce((best, link) => !best || link.before > best.before ? link : best, null);
@@ -60,6 +63,8 @@ function renderReport(result, sourceQuestion, origin='Local simulation', stages=
   const timeDiff = finalMean === null || initialMean === null ? null : finalMean - initialMean;
   const withinTolerance = base.gap <= GAP && after.gap <= GAP;
   const totalSecondsChange = (after.minutes-base.minutes)*60;
+  const sameFlows = !baselineOnly && links.every(link => delta(link) === 0);
+  const totalBelowHundredth = totalSecondsChange !== 0 && Math.abs(totalSecondsChange) < .01;
   const showSeconds = Math.abs(totalSecondsChange)>=0.01 && Math.abs(totalSecondsChange)<60;
 
   let finding;
@@ -72,10 +77,14 @@ function renderReport(result, sourceQuestion, origin='Local simulation', stages=
       + ' a connected route. The travel-time totals cover only trips that can reach their destination in each run.';
   } else if (timeDiff === null) {
     finding = 'The model could not assign trips to a route in one or both networks.';
+  } else if (sameFlows && totalBelowHundredth) {
+    finding = 'Every road segment keeps its baseline traffic volume. Total driving time changes by less than 0.01 seconds across all '
+      + number(after.servedTrips) + ' completed trips.';
   } else if (timeDiff === 0) {
     finding = 'The model assigns the same average travel time per completed trip before and after this change.';
   } else if (Math.abs(timeDiff) < .05) {
-    finding = 'The calculated average trip time ' + (timeDiff > 0 ? 'increases' : 'decreases') + ' by less than 0.1 seconds.';
+    const amount = Math.abs(timeDiff) < .01 ? 'less than 0.01' : number(Math.abs(timeDiff), 2);
+    finding = 'The calculated average trip time ' + (timeDiff > 0 ? 'increases' : 'decreases') + ' by ' + amount + ' seconds.';
     if(showSeconds)finding += ' Across ' + number(after.servedTrips) + ' completed trips, the total driving time '
       + (totalSecondsChange>0?'increases':'decreases') + ' by ' + number(Math.abs(totalSecondsChange),2) + ' seconds.';
   } else {
@@ -109,6 +118,12 @@ function renderReport(result, sourceQuestion, origin='Local simulation', stages=
       let difference;
       if(change===0){
         difference='unchanged';
+      }else if(unit==='vehicle-hours' && totalBelowHundredth){
+        difference='change below 0.01 seconds across all completed trips';
+      }else if(unit==='seconds' && Math.abs(change)<.01){
+        difference='change below 0.01 seconds per completed trip';
+      }else if(unit==='seconds' && Math.abs(change)<.05){
+        difference=deltaText(change,2)+' seconds';
       }else if(Number(Math.abs(change).toFixed(digits))===0){
         difference=(change>0?'increase':'decrease')+' below '+number(10**-digits,digits)+' '+unit;
         if(unit==='vehicle-hours' && showSeconds)difference+=' ('+deltaText(totalSecondsChange,2)+' vehicle-seconds)';
@@ -124,7 +139,7 @@ function renderReport(result, sourceQuestion, origin='Local simulation', stages=
 
   // Rank changes by segment and keep one representative segment for each named street.
   const candidates = baselineOnly ? [...affected].sort((a,b) => b.before - a.before) :
-    links.filter(link => Math.abs(delta(link)) >= .5).sort((a,b) => Math.abs(delta(b)) - Math.abs(delta(a)));
+    sameFlows && peak ? [peak] : links.filter(link => Math.abs(delta(link)) >= .5).sort((a,b) => Math.abs(delta(b)) - Math.abs(delta(a)));
   const seen = new Set();
   const selected = [];
   for (const link of candidates) {
@@ -144,9 +159,11 @@ function renderReport(result, sourceQuestion, origin='Local simulation', stages=
     return th;
   }));
   const panel = table.closest('section');
-  panel.querySelector('h3').textContent = baselineOnly ? 'Where traffic is highest on this road' : 'Which streets change most?';
+  panel.querySelector('h3').textContent = baselineOnly ? 'Where traffic is highest on this road' :
+    sameFlows ? 'Flow on the busiest selected segment' : 'Which streets change most?';
   const caption = baselineOnly ?
     'Up to five selected segments ranked by modelled traffic. A car can pass several segments on the same road.' :
+    sameFlows ? 'Every segment retains its baseline flow. This row shows the busiest segment within the selection.' :
     'Each named street appears once, using its segment with the largest absolute change. A vehicle can pass through several segments on one trip.';
   panel.querySelector('.report-caption').textContent = caption;
   const roadLines = [];
@@ -156,8 +173,9 @@ function renderReport(result, sourceQuestion, origin='Local simulation', stages=
     th.scope = 'row';
     th.append(node('small', ends));
     tr.append(th);
-    const values = baselineOnly ? [number(link.meters) + ' m', number(link.before)] : [number(link.before), number(link.after), deltaText(delta(link))];
-    values.forEach((value, i) => tr.append(node('td', value, !baselineOnly && i === 2 ? (delta(link) > 0 ? 'gain' : 'loss') : '')));
+    const flowDigits = sameFlows ? 2 : 0;
+    const values = baselineOnly ? [number(link.meters) + ' m', number(link.before)] : [number(link.before,flowDigits), number(link.after,flowDigits), deltaText(delta(link))];
+    values.forEach((value, i) => tr.append(node('td', value, !baselineOnly && i === 2 && delta(link)!==0 ? (delta(link) > 0 ? 'gain' : 'loss') : '')));
     rows.append(tr);
     roadLines.push(link.name + ' (' + ends + ') | ' + values.join(' | '));
   }
@@ -170,21 +188,41 @@ function renderReport(result, sourceQuestion, origin='Local simulation', stages=
     td.textContent = empty;
     roadLines.push(empty);
   }
-  text('flow-caption', 'Vehicle flows are rounded to the nearest vehicle per hour. Changes use unrounded values.');
+  text('flow-caption', sameFlows ? 'Modelled vehicles per hour. Fractional flows come from distributing synthetic trips among routes.' :
+    'Vehicle flows are rounded to the nearest vehicle per hour. Changes use unrounded values.');
 
   const explanation = {
     closure: 'The solver removes the selected segments from car routes. Trips that used them must find another connected route.',
-    capacity: 'The selected segments can carry ' + (spec.value ?? 50) + '% fewer vehicles per hour at the assumed capacity. Their modelled travel time rises faster as traffic increases, which can make alternative routes quicker.',
+    capacity: 'Reducing the modelled capacity makes travel time more sensitive to the number of cars using a segment.',
     speed: 'The solver caps the modelled free-flow speed on the selected segments at ' + (spec.value ?? 20) + ' km/h. A lower speed increases traversal time and can change which routes are quickest.',
     bus: 'Reserving a lane reduces the space available to cars. The solver compares car travel times again to see where traffic can divert. Bus passenger benefits are outside this calculation.',
     baseline: 'The model distributes synthetic car trips from origins to destination junctions, assigns each trip to a connected route and updates travel times as roads fill. The paths between those junctions determine which segments carry more traffic.'
   }[spec.change];
   let reason = explanation;
-  if (!baselineOnly && peak && peak.before >= .5) {
+  if (spec.change === 'capacity' && peak) {
+    const directions = peak.oneway ? ['forward'] : ['forward','backward'];
+    const capacities = directions.map(direction => ({
+      before: linkParameters(peak, direction).capacity,
+      after: linkParameters(peak, direction, 'capacity', spec.value).capacity
+    }));
+    const cap = value => value.toLocaleString('en-US',{maximumFractionDigits:2});
+    const describe = pair => 'from ' + cap(pair.before) + ' to ' + cap(pair.after) + ' vehicles/hour';
+    const [forward,backward]=capacities;
+    reason = 'On the segment of ' + peak.name + ' with the highest baseline flow, assumed car capacity falls ' + describe(forward);
+    if (peak.oneway) reason += ' in its single driving direction.';
+    else if(forward.before===backward.before) reason += ' in each direction.';
+    else reason += ' in one direction and ' + describe(backward) + ' in the other.';
+    const scope = peak.oneway ? 'Flow on this segment' : 'Combined flow in both directions';
+    reason += peak.before === peak.after ? ' ' + scope + ' stays at ' + number(peak.before,2) + ' modelled vehicles/hour.' :
+      ' ' + scope + ' changes from ' + number(peak.before,2) + ' to ' + number(peak.after,2) + ' modelled vehicles/hour.';
+    if (sameFlows && peak.after < .1 * Math.min(...capacities.map(pair=>pair.after))) {
+      reason += ' At this flow the model adds very little congestion delay.';
+    }
+  } else if (!baselineOnly && peak && peak.before >= .5) {
     reason += ' On the selected segment with the highest baseline flow, the model assigns '
       + number(peak.before) + ' vehicles per hour before the change and ' + number(peak.after) + ' after it.';
   }
-  if (!baselineOnly && peak && peak.before < .5) reason += ' The busiest selected segment initially carries fewer than one modelled vehicle per hour.';
+  if (!baselineOnly && spec.change !== 'capacity' && peak && peak.before < .5) reason += ' The busiest selected segment initially carries fewer than one modelled vehicle per hour.';
   if (after.unservedTrips > .001 && !changedServed) {
     const when = baselineOnly ? 'baseline' : 'scenario';
     reason += ' About ' + number(after.unservedTrips, 1) + ' requested trips have no connected route in the ' + when + '.';
@@ -195,7 +233,8 @@ function renderReport(result, sourceQuestion, origin='Local simulation', stages=
   get('reporter-note').hidden=!agentBriefing;
   const evidence = [
     ['Mapped', 'OpenStreetMap supplies road geometry and access tags. The DOSM parliamentary boundary defines the study area.'],
-    ['Assumed', number(trips) + ' car trips in one hour and their origins and destinations. The demo sets lane capacity by road class and estimates lane counts and free-flow speeds where map tags are missing.'],
+    ['Assumed', (baselineOnly ? 'The baseline assigns ' : 'Both runs use the same ') + number(trips)
+      + ' synthetic car trips for one hour, distributed between mapped junctions. Extra journeys by event participants and spectators are outside this demand profile. The model assumes lane capacity by road class and fills gaps in lane or speed tags.'],
     ['Calculated', 'Segment flows, distances and travel times. Local traffic counts would be needed to calibrate these estimates.']
   ];
   definitions('evidence', evidence);
@@ -264,6 +303,7 @@ function renderReport(result, sourceQuestion, origin='Local simulation', stages=
 
   const section = (heading, lines) => '## ' + heading + '\n\n' + lines.join('\n');
   return ['# TrafficLens · ' + title, subtitle, sourceQuestion && 'Planning question\n\n' + sourceQuestion,
+    turns.length>0 && section('Clarifications',turns.flatMap(turn=>[turn.prompt,'','Planner reply — '+turn.reply,''])),
     finding, section('Network results',metricLines.map(line => '- ' + line)),
     section(panel.querySelector('h3').textContent,[caption, '', ...roadLines.map(line => '- ' + line), '', get('flow-caption').textContent]),
     section('Why the model gives this result',[reason]),

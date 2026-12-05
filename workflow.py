@@ -458,6 +458,102 @@ def planner_turns(conversation):
     ]
 
 
+EVENT_WORDS = re.compile(
+    r"\b(?:half[- ]marathon|marathon|maraton|race|runners?|market|festival|fair|parade|event|fun run|"
+    r"carnival|lumba|larian|pelari|perarakan|pesta|pasar|acara)\b", re.I,
+)
+EVENT_CLOSURE = (
+    r"\b(?:clos(?:e|ed|ing|ure)|shut(?:ting)?|pedestrianis\w*|pedestrianiz\w*|car[- ]free|"
+    r"pedestrian[- ]only|runners?[- ]only|only (?:runners?|pedestrians?) (?:can|may|will|are allowed to) use|"
+    r"exclusively for (?:the )?(?:(?:marathon )?(?:runners?|pedestrians?)|marathon|race|event)|"
+    r"tutup|ditutup|penutupan|khas untuk pelari|no (?:through )?(?:cars|vehicles|car access|traffic)|"
+    r"without (?:cars|traffic)|(?:exclude|divert|ban|block) (?:all )?(?:cars|traffic|vehicles)|"
+    r"(?:cars|traffic|vehicles) (?:will be |are )?(?:excluded|diverted|banned|prohibited)|"
+    r"tiada (?:kereta|kenderaan)|tanpa (?:kereta|kenderaan))\b"
+)
+EVENT_BUS = r"\bbus[- ]lane\b|\blorong bas\b|\b(?:one|a|1) lane for buses\b"
+CAPACITY = r"\b(?:capacity|kapasiti)\b"
+PERCENT = r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:%|percent\b|per cent\b|peratus\b)"
+SPEED = r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:km[/ ]?h|kph|km/j|kilomet(?:res|ers) per hour)\b"
+
+
+def event_capacity_value(clause, followup):
+    """Identify the reduction stated by the planner, allowing a retained-capacity percentage."""
+    # A half marathon describes a race distance. It supplies no capacity value.
+    clause = re.sub(r"\b(?:half[- ]marathon|separuh maraton)\b", "race", clause)
+    mentions_capacity = re.search(CAPACITY, clause)
+    half_capacity = re.search(
+        r"\b(?:half|halv(?:e|ed|ing)|separuh) (?:of )?(?:(?:the|its|effective|original|road|car) )*capacity\b|"
+        r"\b(?:capacity|kapasiti) (?:is |by |in |to |kepada |sebanyak )?(?:half|halved|separuh)\b", clause,
+    )
+    if (half_capacity or (followup and clause.strip() in {"halve it", "half", "separuh"})) and not re.search(PERCENT, clause):
+        return 50.0
+    matches = list(re.finditer(PERCENT, clause))
+    if len(matches) != 1:
+        return None
+    number = matches[0]
+    before, after = clause[:number.start()].strip(), clause[number.end():].strip()
+    value = float(number[1])
+    # Short clarification replies can supply the edit without repeating the road or event.
+    if not mentions_capacity and not followup:
+        return None
+    if (re.search(r"\b(?:to|kepada|keep|leave|retain|maintain|remaining at|capacity at)\s*$", before)
+            or re.match(r"(?:(?:of (?:the |its )?|of original )?capacity )?(?:remaining|remains|retained|left)\b", after)):
+        return 100 - value
+    if (re.search(r"\b(?:by|sebanyak|cut|reduce|remove|kurangkan)\s*$", before)
+            or re.match(r"(?:(?:car |road )?capacity )?(?:reduction|cut|removed|less)\b", after)
+            or re.search(r"\b(?:cut|reduce|lower|kurangkan) (?:car |road )?(?:capacity|kapasiti)$", before)):
+        return value
+    # At half capacity, "remaining" and "removed" describe the identical edit. Other
+    # unlabeled percentages require clarification about which quantity the user means.
+    if value == 50 and (re.match(r"(?:of (?:the )?)?(?:capacity|kapasiti)\b", after)
+                        or (followup and not before and not after)):
+        return value
+    return None
+
+
+def bare_event_percentage(turn):
+    return re.fullmatch(PERCENT + r"(?:\s+(?:(?:car|road) )?(?:capacity|kapasiti))?", turn.strip().rstrip(".?!"), re.I)
+
+
+def event_edit_confirmed(proposal, turns):
+    # Earlier access details survive a later street or time clarification. A newer
+    # choice, denial or unresolved alternative takes precedence over those details.
+    for turn_index in range(len(turns) - 1, -1, -1):
+        turn = turns[turn_index].lower().replace("’", "'").strip().rstrip("?.!")
+        negative = r"\b(?:not|never|don't|avoid|jangan|bukan|tidak|no(?! (?:through )?(?:cars|vehicles|car access|traffic)\b))\b"
+        # A reply such as "remaining" can resolve an earlier "35% capacity".
+        if turn_index and re.fullmatch(r"(?:remaining|retained|removed|reduction)", turn):
+            bare = bare_event_percentage(turns[turn_index - 1])
+            if bare:
+                value = float(bare[1])
+                reduction = 100 - value if turn in {"remaining", "retained"} else value
+                return proposal.change == "capacity" and proposal.value == reduction
+        if re.fullmatch(r"(?:no|nope|tidak|tak|cancel(?: it)?)", turn):
+            return False
+        if not re.search(rf"{EVENT_CLOSURE}|{EVENT_BUS}|{CAPACITY}|{PERCENT}|{SPEED}|{negative}|"
+                         r"\b(?:half|halve|separuh|keep .* open|remain open)\b", turn):
+            continue
+        if re.search(r"\b(?:or|atau|whether|unsure|undecided)\b", turn):
+            return False
+        edits = set()
+        for clause in re.split(r"[,;!?]|\b(?:but|however|tetapi|sebaliknya)\b", turn):
+            if re.search(negative, clause):
+                continue
+            if re.search(EVENT_CLOSURE, clause) and not re.search(r"\b(?:close to|partial(?:ly)?|one lane)\b", clause):
+                edits.add(("closure", None))
+            if re.search(EVENT_BUS, clause):
+                edits.add(("bus", None))
+            capacity = event_capacity_value(clause, turn_index > 0)
+            if capacity is not None:
+                edits.add(("capacity", capacity))
+            for speed in re.finditer(SPEED, clause):
+                if re.search(r"\b(?:cap|speed|limit|had|kelajuan|laju)\b", clause) or turn_index:
+                    edits.add(("speed", float(speed[1])))
+        return edits == {(proposal.change, proposal.value if proposal.change in {"capacity", "speed"} else None)}
+    return False
+
+
 def verify_request(proposal, turns):
     text = " ".join(turns)
     # Anchor nearby-road listings in the actual POI names rather than dumping a district-wide catalogue.
@@ -485,35 +581,15 @@ def verify_request(proposal, turns):
         return proposal.model_copy(update={"topic": "place", "place": named}), None
     if proposal.topic != "simulate":
         return proposal, None
-    # A race, market or other event can run with several different access plans.
-    # Never infer a change to car access from an event noun or a reviewer's question.
-    event = re.search(
-        r"\b(marathon|race|runners?|market|festival|fair|parade|event|fun run|carnival|lumba|larian|perarakan|pesta|pasar|acara)\b",
-        text,
-        re.I,
-    )
-    if not event:
+    if not EVENT_WORDS.search(text) or event_edit_confirmed(proposal, turns):
         return proposal, None
-    full = (
-        r"\b(?:clos(?:e|ed|ing|ure)|shut(?:ting)?|pedestrianis\w*|pedestrianiz\w*|car[- ]free|"
-        r"pedestrian[- ]only|runners?[- ]only|exclusive(?:ly)?|tutup|ditutup|penutupan|khas untuk pelari|"
-        r"no (?:through )?(?:cars|vehicles|car access|traffic)|without (?:cars|traffic)|"
-        r"(?:exclude|excluding|ban|divert|block)(?:ning|ed)? (?:all )?(?:cars|traffic|vehicles)|"
-        r"(?:cars|traffic|vehicles) (?:will be |are )?(?:excluded|diverted|banned|prohibited)|"
-        r"tiada (?:kereta|kenderaan)|tanpa (?:kereta|kenderaan))\b"
-    )
-    evidence = {
-        "closure": full,
-        "capacity": r"half|halv|separuh|\d+(?:\.\d+)?\s*(?:%|percent|per cent|peratus)",
-        "speed": r"\d+(?:\.\d+)?\s*(?:km[/ ]?h|kph|kilomet|km/j)",
-        "bus": r"bus[- ]lane|lorong bas",
-    }
-    pattern = evidence.get(proposal.change)
-    if pattern and any(re.search(pattern, turn, re.I) for turn in turns):
-        return proposal, None
-    return (
-        proposal,
-        "How would the event affect cars on this street: a full closure, a specified percentage capacity reduction, or another access arrangement?",
+    unknown = proposal.model_copy(update={"change": "unclear", "value": None})
+    bare = bare_event_percentage(turns[-1])
+    if bare and float(bare[1]) != 50:
+        return unknown, f"Does {bare[1]}% mean the car capacity removed or the car capacity remaining?"
+    return unknown, (
+        "How will the event affect cars? Specify whether to close the road to cars, reduce car capacity "
+        "by a particular percentage, or apply another traffic change."
     )
 
 
@@ -538,7 +614,9 @@ INTENT_INSTRUCTIONS = """You are the Intent Agent in a hypothetical traffic-scen
                     requests include real-time counts, weather, tourism, event permits, safety assessments, timing
                     of traffic signals, mode shift, new roads or real measured counts. For such requests use unsupported.
                     A street event alone leaves access unclear; reserving a street exclusively for runners implies
-                    closure. Capacity is percentage REDUCTION: halving = 50, remaining at 60 percent = 40. Lane
+                    closure. Half marathon describes race distance, not a capacity edit. For an ambiguous capacity
+                    clarification, distinguish the percentage removed from the percentage remaining. A reply of
+                    "50 percent capacity" means half the existing capacity. Capacity is percentage REDUCTION: halving = 50, remaining at 60 percent = 40. Lane
                     conversion is bus only for an explicit bus lane. Speed is a specified new limit in km/h.
                     Never invent a missing number. Supported hours: weekday morning peak am, evening peak pm,
                     weekday offpeak, weekend midday (Saturday/Sunday alone defaults to weekend midday). A specified

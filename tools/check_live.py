@@ -76,8 +76,14 @@ def check_case(url, case, reference):
     elif title == "Clarify the event":
         assert reply.get("clarification") and "result" not in reply
         assert [s["name"] for s in reply["stages"]] == PLANNING[:2]
-        reply = analyze(url, question + "\nReviewer: " + reply["clarification"]
-                        + "\nPlanner: Reserve the entire mapped street exclusively for runners.")
+        conversation = question + "\nReviewer: " + reply["clarification"] + "\nPlanner: "
+        partial = analyze(url, conversation + "50 percent capacity")
+        weekend = reference["Weekend event"]
+        half_capacity = {**weekend, "after": weekend["before"], "afterHours": weekend["beforeHours"],
+                         "unserved": 0, "maxFlowShift": 0, "timeChangeSeconds": 0}
+        verify_run(partial, {"segment": "street:Jalan Alor", "change": "capacity", "value": 50, "period": "weekend"},
+                   half_capacity)
+        reply = analyze(url, conversation + "Reserve the entire mapped street exclusively for runners.")
         verify_run(reply, {"segment": "street:Jalan Alor", "change": "closure", "period": "weekend"},
                    reference["Weekend event"])
     else:
