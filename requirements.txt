@@ -1,4 +1,1 @@
-streamlit==1.50.0
-pydantic==2.12.4
-openai==2.8.1
-pytest==8.4.2
+openai-agents==0.26.2

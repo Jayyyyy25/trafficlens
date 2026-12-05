@@ -1,79 +1,45 @@
-# TrafficLens
+# TrafficLens · Kuala Lumpur
 
-TrafficLens lets a council planner ask what happens when a street closes, confirm the affected block on a map, and see where the model sends traffic. The MVP covers one closure to car traffic in one district and returns a map and a short briefing.
+A street-change simulator for five selected segments in Bukit Bintang, Kuala Lumpur, Malaysia. Ask a question to simulate a one-hour scenario and download a briefing. The agents ask for missing details and carry your reply into the same analysis.
 
-## Run locally
+## Run
 
-From this directory, use Python 3.12:
+From the project directory:
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m pytest -q
-.venv/bin/python tools/check_demo.py
-.venv/bin/streamlit run app.py --server.address 127.0.0.1
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python serve.py --port 8766
 ```
 
-Choose Jalan Mesui on the map or in **Find a street**, review the block and press **Run closure**. Inspect a directed link for before/after counts. Result topic buttons, revision, routing and map assets work locally. After a key is configured in the launching process via `OPENAI_API_KEY`, text requests use OpenAI structured parsing. Override the model with `TRAFFICLENS_INTENT_MODEL`. Without a key or when parsing fails, use the street picker and saved-result topics.
+Open **http://127.0.0.1:8766**. To use an existing OpenAI key, supply the server environment variable `OPENAI_API_KEY` or store a single `OPENAI_API_KEY=...` line in the git-ignored `.env.trafficlens.local` file in the project root. The server reads it locally. The browser receives only the workflow availability flag. Refresh the page after adding the key. Set `OPENAI_MODEL` in the server environment to override the default `gpt-4.1-mini`. Opening index.html directly uses offline interpretation and the same traffic solver.
 
-## Included demonstration
+## Workflow
 
-The included four-street network has 110 directed links. The rebuilt snapshot and synthetic profile have distinct version IDs from the original design fixture. The synthetic profile assigns 80 cars from OSM node 1657066287 to 1657066288 during Saturday 09:00–10:00 Kuala Lumpur time. A full closure of the one-way Jalan Mesui block excludes six directed links. The ordered detour is Jalan Nagasari → Jalan Berangan → Lorong Ceylon. All 80 synthetic trips have a route in both runs. A second selectable closure is available on Jalan Nagasari.
+1. **Planning intent agent** uses the OpenAI Agents SDK to extract the street, intervention, time period and unresolved details into a typed proposal.
+2. **Kuala Lumpur network reviewer agent** receives that proposal, the original question and the local segment catalogue. It calls one of two SDK function tools. The clarification tool requests missing information. The simulation tool validates the exact OSM segment and scenario, then runs the local assignment engine on the server.
+3. **Results** appear automatically when the simulation tool returns. The deterministic Frank–Wolfe solver assigns identical demand to the baseline and scenario networks. A template produces the numerical briefing. The SDK orchestrates both agents directly. LangGraph is not a dependency. Manual controls and the file-mode parser use the same solver in the browser.
 
-Road geometry comes from [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) under ODbL. The [district extract](https://api.openstreetmap.org/api/0.6/map?bbox=101.705,3.143,101.713,3.149) supplies the four named streets. `tools/import_osm.py` converts a saved XML extract to the network and fingerprints it. A different extract requires revalidating the closure IDs, trip endpoints and expected route before changing the demo snapshot. Speeds (25 km/h) and demand are assumptions. Unreachable trips count as unserved inside the study network.
+## Guided tests
 
-The implementation lives in `app.py` and `trafficlens/`; `data/` contains its versioned inputs. The sections below and the documents in `docs/` describe the original design and target interfaces. The implementation combines data, scenario construction, assignment and reporting in `trafficlens/model.py` and uses a bundled interactive map.
+Use the guided questions below the results or type them yourself. Select **Analyze question**. If prompted, enter an answer under **Your clarification** and submit. Inspect **Model details** or **Export briefing** once the map updates.
 
-## Architecture
+| Question | What to check |
+|---|---|
+| Could we use Jalan Alor for a marathon on Saturday midday? | Expect a question about car access. Reply “Reserve the block exclusively for runners.” The reviewer can then run the closure scenario. |
+| Close Jalan Alor on weekends. | Weekend midday, 2,400 synthetic trips. The highlighted segment falls from about 375 vehicles/hour to zero. Network travel time rises from 47.19 to 52.07 vehicle-hours. |
+| Convert one lane of Jalan Mesui to a bus lane in the morning peak. | Morning peak, 3,600 synthetic trips. The mapped one-way segment has two tagged lanes. The edit reserves one. The network-wide time change rounds to zero at the displayed precision. |
+| Limit Jalan Bedara to 20 km/h in the evening peak. | Evening peak. Modelled segment flow falls from about 470 to 438 vehicles/hour. |
+| Close Jalan Sahabat. | The period is missing. The interpreter should request clarification. Reply “during the morning peak” in the clarification field. |
 
-```mermaid
-flowchart LR
-    U[Planner UI] <-->|Action and WorkflowStep| W[Workflow]
-    W <-->|Question and parsed intent| I[Intent Agent]
-    W -->|Confirmed ScenarioSpec| B[Scenario Builder]
-    W <-->|Road and profile lookups| D[Local Data adapter]
-    B <-->|Load pinned inputs| D
-    B -->|RunPlan| W
-    W <-->|RunPlan / ImpactResult| S[Simulator and impact calculation]
-    W <-->|ImpactResult / briefing| R[Reporter]
-    D --- F[Cached network and demand]
-```
+## Data register
 
-Use one Python process. The OpenAI-backed Intent Agent handles the planner's wording. Workflow keeps the accepted block, demand period and latest result in the local session. A planner can ask about that result or revise the closure and confirm a new run. A direct picker is available if intent parsing is unavailable or ambiguous. Data lookup, confirmation, scenario construction, simulation, and reporting run in deterministic code. The shared API is Python calls. The MVP uses local source metadata, with RAG, live traffic APIs, and an HTTP service outside its scope.
+* **External** — © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright). The bundled extract contains actual geometry, junctions, names, road classes, one-way and available lane tags. The source bounding box is [101.7060,3.1433 to 101.7120,3.1494](https://api.openstreetmap.org/api/0.6/map?bbox=101.7060,3.1433,101.7120,3.1494). OSM includes complete intersecting ways, so some geometry extends outside the box. The latest object timestamp in the bundled file is December 4, 2026. The derived network is also available under ODbL. Run `python3 tools/prepare.py` to rebuild it.
+* **Synthetic** — twelve selected junctions stand in for travel zones. Origin/destination weights, decay, period totals, free-flow speeds, effective capacities and missing lane counts are demo assumptions. Tagged two-way lane totals are divided between directions with a one-lane minimum. The synthetic weekend, morning, evening and off-peak periods contain 2,400, 3,600, 3,200 and 1,800 trips respectively.
+* **Computed** — segment length, directional route assignments, vehicle-hours, distance, flow differences and convergence. The time function uses BPR coefficients 0.15 and 4. The solver aims for relative gap 0.0001 and allows 3,000 iterations. [Assignment method reference](https://www.aequilibrae.com/docs/python/v1.5.2/traffic_assignment/traffic_assignment_insights.html).
 
-## Implementation layout
+Results describe first-pass scenarios on this extract. No observed traffic counts or local calibration are supplied. The model omits time-specific access rules, turn restrictions, junction queues, travel beyond the extract and transit passenger effects. A mapped street may have different operational access at the requested time, particularly around night markets.
 
-The paths below describe the implementation target. Reuse the reported data module and demo files when integrating that work.
+## Verify
 
-```text
-app.py                              Streamlit entry point and dependency setup
-trafficlens/
-  contracts.py                      Shared records and boundary validation
-  workflow/
-    orchestrator.py                 Conversation state and request routing
-    intent.py                       Structured parsing and clarification
-    scenario_builder.py             Confirmed scenario to run plan
-    reporter.py                     Briefing and shared display formatter
-  simulation.py                     Assignment and link impact calculation
-  ui/                               Preview, results map, and controls
-trafficlens_data.py                  Local data loaders and contract adapter
-data/
-  network.geojson                    Versioned directed network
-  demand.json                        Synthetic trip profile
-  parameters.json                    Model settings and source metadata
-  segments.json                      Verified selectable blocks
-  scenarios/jalan-mesui.json          Closure and expected demo result
-tools/check_demo.py                  Offline detour smoke test
-tests/                              Shared fixtures and integration checks
-requirements.txt                     Demo and test dependencies
-```
-
-## Developer reference
-
-Start with the [six implementation decisions](docs/team-build-plan.md#implementation-decisions) for the agreed answers on data, conversation stages, reporting, shared models and dependencies. Use the [interface contract](docs/interface-contract.md) for field names, units and allowed actions.
-
-- [Workflow](docs/workflow.md) and [Intent Agent](docs/intent-agent.md) cover request state, road selection, and confirmation.
-- [Data](docs/data.md) and [Scenario Builder](docs/scenario-builder.md) cover cached inputs and the run plan.
-- [Simulator](docs/simulator.md) and [Reporter](docs/reporter.md) cover the comparison and its briefing.
-- [UI](docs/ui.md) covers the planner interaction and map.
-- [Team build plan](docs/team-build-plan.md) covers ownership, milestones, and the merge checks.
+`node tools/test.cjs` checks all 64 supported combinations for convergence, zero closed-link flow and per-node flow conservation. The catalogue limits bus-lane conversion to the selected Jalan Mesui segment.
