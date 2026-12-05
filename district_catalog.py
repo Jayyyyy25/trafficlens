@@ -12,6 +12,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from domain_knowledge import retrieve_guidance
+
 ROOT = Path(__file__).resolve().parent
 PERIOD_LABELS = {
     "am": "weekday morning peak",
@@ -204,6 +206,64 @@ class Selection:
         if self.extent:
             spec["extent"] = self.extent
         return spec
+
+
+def selection_record(proposal, target):
+    if target is None:
+        return {}, {}
+    catalog, streets, blocks, _, _ = load_catalog()
+    meta = catalog_info()["meta"]
+    if proposal.topic == "busiest" and not proposal.street and not proposal.segment_id:
+        ids = [key for name in streets for key in blocks[name]]
+        record = {"name": meta["region"], "extent": "All named segments in the study area"}
+    else:
+        name, extent = catalog[target.key]
+        ids = target.selected_ids()
+        record = {"id": target.key, "name": name, "extent": target.extent or extent}
+    attrs = mapped_attributes()
+    rows = [attrs[i] for i in ids]
+    record.update(
+        {
+            "mapped_segments": len(rows),
+            "road_classes": sorted({r["roadClass"] for r in rows}),
+            "roads_source": meta["source"],
+            "boundary_source": meta["boundarySource"],
+        }
+    )
+    # A segment is covered if at least one modelled direction has a usable OSM tag.
+    for prop, field in [
+        ("Lanes", "segments_with_mapped_lane_tags"),
+        ("Speed", "segments_with_mapped_speed_tags"),
+    ]:
+        record[field] = sum(
+            bool(
+                row["tagged" + prop]
+                or row["taggedForward" + prop]
+                or (not row["oneway"] and row["taggedBackward" + prop])
+            )
+            for row in rows
+        )
+    if proposal.topic not in ("simulate", "baseline_flow", "busiest"):
+        return record, {}
+    change = proposal.change if proposal.topic == "simulate" else "baseline"
+    if change == "unclear" or proposal.period == "unclear":
+        return record, {}
+    guidance = retrieve_guidance(change)
+    period = guidance["periods"][proposal.period]
+    record["demand"] = {
+        "period": period[0],
+        "synthetic_car_trips": period[1],
+        "duration_hours": 1,
+        "source": "TrafficLens synthetic demo profile",
+    }
+    defaults = guidance["classDefaults"]
+    applicable = {road if road in defaults else "default" for road in record["road_classes"]}
+    scoped_guidance = {
+        **guidance,
+        "periods": {proposal.period: period},
+        "classDefaults": {road: defaults[road] for road in sorted(applicable)},
+    }
+    return record, scoped_guidance
 
 
 def corridor(street, endpoint_a, endpoint_b):
@@ -406,8 +466,9 @@ def facts(topic, target):
         )
     if topic == "method":
         return (
-            "LangGraph keeps the planning conversation and validated scenario together. An OpenAI model interprets the "
-            "request, local data resolves the mapped extent, and the Reporter explains computed evidence. "
+            "LangGraph keeps the planning conversation and validated scenario together. The Intent Agent interprets the "
+            "request, the Data Agent reviews mapped evidence, and the Scenario Builder prepares the solver inputs. "
+            "The Reporter explains the computed results. "
             "The built-in JavaScript Frank–Wolfe traffic solver assigns the same hourly car demand before "
             "and after the intervention. Cars choose available routes using travel time, which rises with assigned "
             "volume relative to capacity. Changes show the estimated effects of the scenario on car travel."
@@ -516,7 +577,8 @@ INTENT_INSTRUCTIONS = """You are the Intent Agent in a hypothetical traffic-scen
                     closure. Capacity is percentage REDUCTION: halving = 50, remaining at 60 percent = 40. Lane
                     conversion is bus only for an explicit bus lane. Speed is a specified new limit in km/h.
                     Never invent a missing number. Supported hours: weekday morning peak am, evening peak pm,
-                    weekday offpeak, weekend midday (Saturday/Sunday alone defaults to weekend midday). A specified
+                    weekday offpeak, weekend midday (Saturday/Sunday alone defaults to weekend midday). Each profile already represents one hour. An explicit profile such as
+                    weekend midday fully specifies the time. Never request exact start or end times for it. A specified
                     period outside these profiles, ambiguous multi-road route, rolling closure, directional-only intervention
                     or conflicting extents cannot be silently broadened. For unresolved qualifiers outside these supported options, write a direct clarification question in uncertainty. Clear it when resolved.
                     If the user asks only about baseline flow, do not assign a road change. Use unclear or null and
