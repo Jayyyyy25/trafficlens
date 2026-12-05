@@ -1,21 +1,46 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#13262d"><title>TrafficLens · Scenario workspace</title><link rel="stylesheet" href="style.css"></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#13262d"><title>TrafficLens · Scenario workspace</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="report.css"></head>
 <body>
-<header><div class="bar"><a class="brand" href="#workspace" aria-label="TrafficLens workspace"><span class="mark">≋</span>Traffic<span>Lens</span></a><nav aria-label="Workspace navigation"><a href="#workspace">Workspace</a><a href="#sources">Data sources</a></nav><span class="region">◎ &nbsp; Kuala Lumpur, MY</span></div></header>
+<header><div class="bar"><a class="brand" href="#workspace" aria-label="TrafficLens workspace"><span class="mark">≋</span>Traffic<span>Lens</span></a><nav aria-label="Workspace navigation"><a href="#workspace">Workspace</a><a href="#practice">Test cases</a><a href="#sources">Data sources</a></nav><span class="region">◎ &nbsp; Kuala Lumpur, MY</span></div></header>
 <main id="workspace">
-<section class="intro"><div><div class="eyebrow"><b></b> TRANSPORT PLANNING LAB</div><h1>Scenario workspace</h1><p>Explore how a street change redistributes traffic across Bukit Bintang.</p></div><button class="outline" id="export">↓ &nbsp; Export briefing</button></section>
-<div class="workgrid"><aside class="card builder"><div class="sectionlabel"><span class="square">⌁</span> SCENARIO BUILDER</div><h2>Plan an intervention</h2>
-<small id="mode">Offline · Rule-based interpreter</small><label for="question">Planning question</label><textarea id="question" maxlength="600">Could we reserve Jalan Alor exclusively for marathon runners on Saturday midday?</textarea><div id="followup" hidden><label for="answer">Your clarification</label><textarea id="answer" maxlength="600"></textarea></div>
+<section class="intro"><div><div class="eyebrow"><b></b> KUALA LUMPUR · P.120</div><h1>Scenario workspace</h1><p>Explore road conditions and test traffic changes across the Bukit Bintang parliamentary constituency.</p></div><button class="outline" id="export" disabled>↓ &nbsp; Export briefing</button></section>
+<div class="workgrid"><aside class="card builder"><div class="sectionlabel"><span class="square">⌁</span> SCENARIO BUILDER</div><h2>Ask about a road</h2>
+<small id="mode" role="status">Checking analysis mode…</small><label for="question">Planning question</label><textarea id="question" maxlength="600" placeholder="Ask about a street, traffic flows, or the effect of a proposed change."></textarea><div id="followup" hidden><label for="answer">Your clarification</label><textarea id="answer" maxlength="600"></textarea></div>
 <button class="primary" id="interpret">Analyze question →</button><small class="feedback" role="status" id="feedback"></small>
-<details><summary>Manual scenario controls</summary><label for="segment">Street segment</label><select id="segment"></select><small id="bounds"></small>
-<label for="change">Intervention</label><select id="change"></select><label for="period">Demand period</label><select id="period"></select>
+<details id="manual"><summary>Manual scenario controls</summary><label for="segment">Street segment</label><input id="roadsearch" list="roadnames" autocomplete="off" placeholder="Search mapped streets" aria-label="Search mapped streets"><datalist id="roadnames"></datalist><select id="segment" aria-label="Street or individual segment"></select><small id="bounds"></small>
+<label for="change">Intervention</label><select id="change"></select><label id="valuewrap" hidden><span id="valuelabel"></span><input type="number" id="value" step="any" required></label><label for="period">Demand period</label><select id="period"></select>
 <button class="primary" id="run">Apply manual scenario</button></details><small class="status" id="runstatus" role="status"></small></aside>
-<section class="mapcard"><div class="maphead"><div class="sectionlabel pale"><span class="dot"></span> NETWORK VIEW</div><div class="switch" aria-label="Map layer"><button data-layer="Impact" aria-pressed="true">Impact</button><button data-layer="Baseline">Baseline</button><button data-layer="Scenario">Scenario</button></div></div>
-<div class="mapsurface"><svg id="map" viewBox="0 0 780 410" role="img" aria-label="Bukit Bintang modelled traffic network"></svg><div class="compass">N<br>▴</div><div class="zoom"><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="reset" aria-label="Reset map view">⌖</button></div><div id="maptip" role="status"></div></div>
+<section class="mapcard"><div class="maphead"><div class="sectionlabel pale"><span class="dot"></span> NETWORK VIEW</div><div class="mapactions"><button class="refresh" id="refresh" title="Return to the street network overview">↻ Refresh map</button><div class="switch" role="group" aria-label="Map layer"><button data-layer="Impact" aria-pressed="false" disabled>Impact</button><button data-layer="Baseline" aria-pressed="false" disabled>Baseline</button><button data-layer="Scenario" aria-pressed="false" disabled>Scenario</button></div></div></div>
+<div class="mapsurface"><canvas id="map" role="img" aria-label="Map of the Bukit Bintang road network"></canvas><div class="compass">N<br>▴</div><div class="zoom"><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="reset" aria-label="Reset map view">⌖</button></div><div id="maptip" role="status"></div></div>
 <div class="mapfoot"><div id="legend"></div><a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a></div></section></div>
-<section class="results"><div class="resulthead"><div><div class="eyebrow"><b></b> SIMULATION RESULTS</div><h2 id="title"></h2><p id="subtitle"></p></div><span id="convergence" class="pill"></span></div><div id="metrics" class="metrics"></div>
-<div class="detailsgrid"><section class="card"><div class="sectionlabel">LINK ANALYSIS</div><h2>Largest traffic shifts</h2><p>Directional flows combined per mapped segment.</p><div class="tablewrap"><table><thead><tr><th>Road segment</th><th>Before</th><th>After</th><th>Δ veh/h</th></tr></thead><tbody id="rows"></tbody></table></div></section><section class="card"><div class="sectionlabel">PLANNING NOTE</div><h2>Impact briefing</h2><p id="brief"></p><details><summary>Model details &amp; scenario record</summary><pre id="audit"></pre></details></section></div></section>
-<section class="card"><div class="sectionlabel">GUIDED PRACTICE</div><h2>Try a planning question</h2><p>Select a question and choose Analyze question. Answer any clarification to continue.</p><div id="examples"></div></section>
-<section id="sources" class="card"><div class="sectionlabel">DATA REGISTER</div><h2>Where the numbers come from</h2><div class="sourcegrid"><div><h3>External · Street network</h3><p>Historical Bukit Bintang geometry, names, road classes, directions and available lane tags from OpenStreetMap. Latest edit in the extract is December 2026.</p><a href="https://www.openstreetmap.org/#map=17/3.1466/101.7089">Bukit Bintang on OSM ↗</a> · <a href="https://www.openstreetmap.org/copyright">ODbL attribution ↗</a></div><div><h3>Synthetic · Demo inputs</h3><p>Twelve junctions stand in for travel zones. Trip totals, origin and destination weights, period profiles, speeds, missing lane counts and capacities are demonstration assumptions.</p></div><div><h3>Computed · Model outputs</h3><p>Vehicle flows, travel times, distance and diversions come from fixed-demand car assignment. The demo uses no measured counts or live traffic feed.</p><a href="https://www.aequilibrae.com/docs/python/v1.5.2/traffic_assignment/traffic_assignment_insights.html">Assignment method reference ↗</a></div></div></section></main>
+<section id="workflow-record" class="card workflow-record" aria-label="Workflow activity" hidden>
+  <h2 id="workflow-title">Workflow activity</h2>
+  <ol id="workflow-stages"></ol>
+</section>
+<section class="card answercard" id="answercard" hidden><div class="sectionlabel">PLANNING ANSWER</div><h2 id="answeredquestion"></h2><p id="answertext"></p></section>
+<section class="results planning-report" id="results" aria-label="Planning brief" hidden>
+  <div class="report-lead">
+    <div class="sectionlabel" id="report-origin">PLANNING BRIEF</div>
+    <h2 id="title"></h2>
+    <p id="subtitle"></p>
+    <div class="report-summary"><h3>What changes</h3><p id="brief"></p></div>
+  </div>
+  <div id="metrics" class="metrics"></div>
+  <div class="report-body">
+    <section class="card">
+      <h3>Which streets change most?</h3>
+      <p class="report-caption">Each street appears once, using its segment with the largest absolute change. A vehicle can pass through several segments on one trip.</p>
+      <div class="tablewrap"><table><thead><tr><th scope="col">Street / segment</th><th scope="col">Before</th><th scope="col">After</th><th scope="col">Change</th></tr></thead><tbody id="rows"></tbody></table></div>
+      <p class="report-caption" id="flow-caption"></p>
+    </section>
+    <section class="card">
+      <h3>Why the model gives this result</h3><p id="reason"></p><div id="reporter-note" hidden><h4>Reporter agent’s reading</h4><p id="agent-briefing"></p></div>
+      <h4>Inputs behind this estimate</h4><dl class="evidence" id="evidence"></dl>
+    </section>
+  </div>
+  <details class="report-audit"><summary>Scenario settings and solver checks</summary><dl id="audit"></dl></details>
+</section>
+<section id="practice" class="card"><div class="sectionlabel">GUIDED PRACTICE</div><h2>Test the model</h2><p>Load a test question, choose Analyze question and compare the report with the expected outcome.</p><div id="examples"></div></section>
+<section id="sources" class="card"><div class="sectionlabel">DATA REGISTER</div><h2>Where the numbers come from</h2><div class="sourcegrid"><div><h3>External · Street network</h3><p>The P.120 parliamentary boundary defines the study area. OpenStreetMap supplies road geometry, street names, directions, road classes and available lane or speed tags.</p><small id="coverage"></small><a href="https://open.dosm.gov.my/dashboard/kawasanku/W.P.%20Kuala%20Lumpur/parlimen/P.120%20Bukit%20Bintang">DOSM constituency ↗</a> · <a href="https://www.openstreetmap.org/#map=14/3.1466/101.7089">Bukit Bintang on OSM ↗</a> · <a href="https://www.openstreetmap.org/copyright">ODbL attribution ↗</a></div><div><h3>Synthetic · Demo inputs</h3><p>Trip demand and its distribution by time and location are synthetic. Missing lane or speed attributes and effective lane capacities use modelling assumptions.</p></div><div><h3>Computed · Model outputs</h3><p>The built-in JavaScript Frank–Wolfe solver calculates vehicle flows, travel times, distance and diversions from fixed car demand. The demo uses no measured counts or live traffic feed.</p><a href="https://www.fhwa.dot.gov/publications/research/operations/22055/22055.pdf#page=63">FHWA congestion-function reference ↗</a></div></div></section></main>
 <footer>TrafficLens &nbsp; / &nbsp; Transport planning workspace</footer>
-<script src="network.js"></script><script src="model.js"></script><script src="app.js"></script></body></html>
+<script src="network.js"></script><script src="model-parameters.js"></script><script src="model.js"></script><script src="report.js"></script><script src="planning.js"></script><script src="map.js"></script><script src="examples.js"></script><script src="app.js"></script></body></html>
