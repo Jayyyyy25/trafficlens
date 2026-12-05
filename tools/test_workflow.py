@@ -1,12 +1,14 @@
 """Exercise the checkpointed district workflow using the real solver and a fake model."""
 
 import unittest
+import re
 from pathlib import Path
 import sys
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import workflow
+import kl_catalog
 
 
 def proposal(**fields):
@@ -136,6 +138,47 @@ class PlanningWorkflowTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.enterContext(patch.object(workflow, "GRAPH", workflow.build_graph()))
         self.enterContext(patch.object(workflow, "LOCKS", {}))
+
+    async def test_city_block_clarification_and_weekend_morning(self):
+        street = "Jalan Bukit Bintang"
+        cross = "Jalan Imbi"
+        first, second = "kl:123-0-0", "kl:456-0-0"
+        links = {
+            first: {"id": first, "name": street, "cross": [cross], "limits": "Jalan Imbi – OSM node 1234"},
+            second: {"id": second, "name": street, "cross": [cross], "limits": "OSM node 5678 – Jalan Imbi"},
+        }
+        index = (links, {"jalan bukit bintang": [first, second], "jalan imbi": []},
+                 re.compile(r"\b(?:jalan bukit bintang|jalan imbi)\b"), set())
+
+        async def compute(payload):
+            if payload["operation"] == "evidence":
+                return {"target": "The selected block is closed."}
+            spec = payload["spec"]
+            return {"spec": spec, "targetIds": [spec["segment"]], "links": []}
+
+        with (
+            patch.object(workflow, "load_city_catalog", return_value=index),
+            patch.object(kl_catalog, "load_city_catalog", return_value=index),
+            patch.object(workflow, "compute", side_effect=compute),
+            patch.object(workflow, "openai_output", return_value=workflow.Brief(headline="", findings=[])),
+        ):
+            pending = await workflow.advance({
+                "catalog": "kl", "question": "Close Jalan Bukit Bintang for a marathon next Saturday."
+            })
+            self.assertEqual(len(pending["block_options"]), 2)
+            thread = pending["thread_id"]
+            for reply in ("Jalan Imbi", "Use the block Jalan Imbi – OSM node 1234", "weekend morning"):
+                pending = await workflow.advance({
+                    "action": "resume", "thread_id": thread,
+                    "interrupt_id": pending["interrupt_id"], "question": reply,
+                })
+                if reply == "Jalan Imbi":
+                    self.assertIn("2 blocks of Jalan Bukit Bintang", pending["clarification"])
+                if "OSM node" in reply:
+                    self.assertIn("What time", pending["clarification"])
+            self.assertEqual(pending["result"]["spec"], {
+                "catalog": "kl", "period": "weekend_am", "segment": first, "change": "closure"
+            })
 
     async def test_clarification_comparison_and_follow_up(self):
         async def model(schema, _, data):

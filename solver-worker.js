@@ -1,16 +1,18 @@
 'use strict';
 
-importScripts('network.js', 'model-parameters.js', 'model.js');
+importScripts('network.js' + self.location.search, 'model-parameters.js', 'model.js');
 
 self.onmessage = ({data}) => {
   try {
-    const {spec, trips, targetIds, links, base, after} = simulate(data);
+    const {spec, trips, targetIds, links, base, after, study} = simulate(data, progress => {
+      self.postMessage({progress});
+    });
     const linkFlows = [];
     for (const link of links) {
       if (link.before || link.after) linkFlows.push([link.id, link.before, link.after]);
     }
     self.postMessage({result: {
-      spec, trips, targetIds, linkFlows,
+      spec, trips, targetIds, linkFlows, study,
       base: assignmentSummary(base), after: assignmentSummary(after),
     }});
   } catch (error) {

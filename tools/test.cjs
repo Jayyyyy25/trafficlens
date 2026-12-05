@@ -121,8 +121,8 @@ const checks=vm.runInContext(`(()=>{
       blockCases++;
     }
   }
-  assert.equal(blockCases,64);
-  console.log('Verified arc flows and junction conservation for 64 block scenarios.');
+  assert.equal(blockCases,Object.keys(PERIODS).length*(originalBlocks.length*3+1));
+  console.log('Verified arc flows and junction conservation for '+blockCases+' block scenarios.');
 
   const spec={segment:'street:Jalan Imbi',change:'speed',value:15,period:'pm'};
   const primary=simulate(spec);

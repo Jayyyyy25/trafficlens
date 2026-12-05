@@ -10,8 +10,12 @@ import shutil
 import threading
 import gzip
 from functools import lru_cache
+from queue import SimpleQueue
+from urllib.parse import urlsplit, parse_qs
 
 ROOT = Path(__file__).resolve().parent
+KL_PATH = ROOT / "data/kuala-lumpur.json"
+NDJSON = "application/x-ndjson"
 ASSETS = {
     "index.html", "style.css", "app.js", "map.js", "planning.js", "network.js",
     "model-parameters.js", "model.js", "reporter.js", "solver-worker.js",
@@ -21,7 +25,8 @@ ASSETS = {
 
 def workflow_status():
     status = {"ai": False, "reason": "", "orchestration": "LangGraph",
-              "model": os.getenv("OPENAI_MODEL", "gpt-4.1-mini")}
+              "model": os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
+              "city_catalog": KL_PATH.is_file()}
     if not os.getenv("OPENAI_API_KEY"):
         path = ROOT / ".env.trafficlens.local"
         try:
@@ -87,10 +92,13 @@ class TrafficServer(ThreadingHTTPServer):
         self.agent_thread = threading.Thread(target=self.agent_loop.run_forever, daemon=True)
         self.agent_thread.start()
 
-    def analyze(self, request):
+    def start_analysis(self, request, emit=None):
         from workflow import advance
-        task = asyncio.wait_for(advance(request), timeout=210)
-        future = asyncio.run_coroutine_threadsafe(task, self.agent_loop)
+        task = asyncio.wait_for(advance(request, emit=emit), timeout=210)
+        return asyncio.run_coroutine_threadsafe(task, self.agent_loop)
+
+    def analyze(self, request):
+        future = self.start_analysis(request)
         try:
             return future.result(timeout=215)
         except TimeoutError:
@@ -129,6 +137,12 @@ def compressed_network(mtime):
     return gzip.compress((ROOT / "network.js").read_bytes(), compresslevel=5, mtime=0)
 
 
+@lru_cache(maxsize=2)
+def city_network(mtime, compress):
+    content = b"const NETWORK = " + KL_PATH.read_bytes() + b";\n"
+    return gzip.compress(content, compresslevel=5, mtime=0) if compress else content
+
+
 class Handler(BaseHTTPRequestHandler):
     def send(self, code, content, mime, encoding=None):
         self.send_response(code)
@@ -161,13 +175,24 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
-        if self.path.split("?", 1)[0] == "/api/status":
+        url = urlsplit(self.path)
+        city = parse_qs(url.query).get("catalog") == ["kl"]
+        if url.path == "/api/status":
             return self.json(200, workflow_status())
-        name = self.path.split("?", 1)[0].lstrip("/") or "index.html"
+        name = url.path.lstrip("/") or "index.html"
         if name not in ASSETS or not (ROOT / name).is_file():
             return self.send_error(404)
         path = ROOT / name
         mime = mimetypes.guess_type(name)[0]
+        if city and name in {"index.html", "network.js"}:
+            if not KL_PATH.is_file():
+                return self.send_error(404, "Build the Kuala Lumpur catalogue with tools/prepare_kl.py.")
+            if name == "index.html":
+                page = path.read_bytes().replace(b'src="network.js"', b'src="network.js?catalog=kl"')
+                return self.send(200, page, mime)
+            compress = self.accepts_gzip()
+            return self.send(200, city_network(KL_PATH.stat().st_mtime_ns, compress), mime,
+                             "gzip" if compress else None)
         if name == "network.js" and self.accepts_gzip():
             return self.send(200, compressed_network(path.stat().st_mtime_ns), mime, "gzip")
         self.send(200, path.read_bytes(), mime)
@@ -191,21 +216,52 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
         except (TypeError, ValueError, RecursionError):
             return self.json(400, {"code": "invalid_request", "error": "Provide a JSON planning request."})
+        if self.path == "/api/analyze" and self.headers.get("Accept") == NDJSON:
+            return self.stream_analysis(request)
+        code, outcome = self.analysis_response(lambda: self.server.analyze(request))
+        self.json(code, outcome)
+
+    def analysis_response(self, analyze):
         try:
-            outcome = self.server.analyze(request)
+            outcome = analyze()
             if self.path == "/api/intent" and "result" in outcome:
                 outcome = outcome["result"]["spec"]
             elif "result" in outcome:
                 outcome = {**outcome, "result": compact_result(outcome["result"])}
-            self.json(200, outcome)
+            return 200, outcome
         except ValueError as error:
-            self.json(400, {"code": "invalid_request", "error": str(error)})
+            return 400, {"code": "invalid_request", "error": str(error)}
         except LookupError as error:
-            self.json(409, {"code": "expired_session", "error": str(error)})
+            return 409, {"code": "expired_session", "error": str(error)}
         except Exception as exc:
             code, failure = workflow_failure(exc)
             self.log_error("Workflow failure %s (%s)", failure["code"], type(exc).__name__)
-            self.json(code, failure)
+            return code, failure
+
+    def stream_analysis(self, request):
+        events = SimpleQueue()
+        future = self.server.start_analysis(
+            request, lambda event: events.put({"event": "progress", **event})
+        )
+        future.add_done_callback(lambda _: events.put(None))
+        self.close_connection = True
+
+        def write_event(event):
+            self.wfile.write((json.dumps(event, ensure_ascii=False) + "\n").encode())
+            self.wfile.flush()
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", NDJSON)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            for event in iter(events.get, None):
+                write_event(event)
+            status, outcome = self.analysis_response(future.result)
+            write_event({"event": "result" if status == 200 else "error",
+                         "status": status, "outcome": outcome})
+        except (BrokenPipeError, ConnectionResetError):
+            future.cancel()
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

@@ -5,14 +5,17 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Callable, Literal, TypedDict
 from uuid import uuid4
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
 from langgraph.types import Command, interrupt
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, ConfigDict, Field
+from demand_profiles import CLOCK, DAY_TYPE, TIME_OF_DAY, Period, timing
+from kl_catalog import NODE_ID, SEGMENT_ID, city_names, explicit_city_closure, load_city_catalog, resolve_city
 
 from district_catalog import (
     INTENT_INSTRUCTIONS,
@@ -32,7 +35,6 @@ ROOT = Path(__file__).resolve().parent
 CHANGE_LABELS = {"closure": "Full closure", "bus": "Dedicated bus lane"}
 
 Change = Literal["closure", "capacity", "speed", "bus"]
-Period = Literal["weekend", "am", "pm", "offpeak"]
 TripCount = Annotated[int, Field(strict=True, gt=0, le=2**53 - 1)]
 
 
@@ -49,6 +51,8 @@ class ScenarioSpec(Record):
     segments: list[str] | None = None
     linkIds: list[str] | None = None
     extent: str | None = None
+    requested_window: str | None = Field(default=None, max_length=80)
+    catalog: Literal["kl"] | None = None
 
 
 class Alternative(Record):
@@ -69,6 +73,7 @@ class Brief(Record):
 
 class State(TypedDict, total=False):
     action: str
+    catalog: str
     turns: list[dict]
     focus: str
     clarification: str
@@ -81,6 +86,16 @@ class State(TypedDict, total=False):
     answer: str
     evidence: dict
     primary_evidence: dict
+    block_options: list[dict]
+
+
+class RunContext(TypedDict):
+    emit: Callable[[dict], None] | None
+
+
+def stage(runtime, name, status):
+    if emit := runtime.context["emit"]:
+        emit({"stage": name, "status": status})
 
 
 async def openai_output(schema, instructions, data):
@@ -97,19 +112,40 @@ async def openai_output(schema, instructions, data):
     return response.output_parsed
 
 
-async def compute(payload):
+async def compute(payload, emit=None):
     process = await asyncio.create_subprocess_exec(
         "node",
         str(ROOT / "tools/simulate.cjs"),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE if emit else asyncio.subprocess.DEVNULL,
         env={"PATH": os.environ.get("PATH", "")},
     )
+    async def events():
+        while line := await process.stderr.readline():
+            if line.startswith(b"{"):
+                emit(json.loads(line))
+
+    async def collect():
+        message = json.dumps(payload).encode()
+        if not emit:
+            output, _ = await process.communicate(message)
+            return output
+        async with asyncio.TaskGroup() as group:
+            output = group.create_task(process.stdout.read())
+            group.create_task(events())
+            try:
+                process.stdin.write(message)
+                await process.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                process.stdin.close()
+        await process.wait()
+        return output.result()
+
     try:
-        output, _ = await asyncio.wait_for(
-            process.communicate(json.dumps(payload).encode()), 90
-        )
+        output = await asyncio.wait_for(collect(), 90)
     finally:
         if process.returncode is None:
             process.kill()
@@ -119,24 +155,63 @@ async def compute(payload):
     return json.loads(output)
 
 
-async def interpret(state):
+async def interpret(state, runtime: Runtime[RunContext]):
+    stage(runtime, "intent", "running")
     catalog = load_catalog()[0]
     presets = {key: catalog[key] for key in catalog_info()["blockTargets"]}
+    city = state.get("catalog") == "kl"
+    turns = [turn["text"] for turn in state["turns"] if turn["role"] == "planner"]
+    text = "\n".join(turns)
+    last = turns[-1]
+    profile, _ = timing(text)
+    if not city and profile is None and (day := DAY_TYPE.findall(text)):
+        profile = "weekend" if day[-1].lower().startswith(("saturday", "sunday")) else "offpeak"
+    prior = state.get("draft")
+    known_time = DAY_TYPE.search(text) or TIME_OF_DAY.search(text) or CLOCK.search(text)
+    updates = {"period": profile or "unclear"} if known_time else {}
+    if city and prior and prior["topic"] == "simulate" and prior["change"] != "unclear":
+        picked = SEGMENT_ID.fullmatch(re.sub(r"^use block\s+", "", last.strip(), flags=re.I))
+        junction = re.sub(r"^(?:at|near|junction with|intersection with) ", "", normalize(last))
+        _, names, _, _ = load_city_catalog()
+        simple_time = timing(last)[0] and not city_names(last) and not re.search(
+            r"\b(close|open|change|lane|capacity|speed|except|only)\b", last, re.I
+        )
+        if picked or simple_time or (state.get("block_options") and (junction in names or NODE_ID.search(last))):
+            return {"draft": {**prior, **updates, "uncertainty": ""}}
+    if city and not prior and (street := explicit_city_closure(last)):
+        return {"draft": Proposal(
+            topic="simulate", street=street, place="", additional_streets=[],
+            endpoint_a="", endpoint_b="", segment_id="", change="closure",
+            value=None, period=profile or "unclear", uncertainty="",
+        ).model_dump()}
     proposal = await openai_output(
         Proposal,
-        INTENT_INSTRUCTIONS,
-        {"conversation": state["turns"], "block_presets": presets},
+        INTENT_INSTRUCTIONS + (
+            " This workspace studies one Kuala Lumpur block at a time. A short reply naming a junction "
+            "while choosing a block refers to the previous target street. The app resolves the block."
+            if city else ""
+        ),
+        {
+            "conversation": state["turns"], "block_presets": {} if city else presets,
+            "resolved_period": profile, "previous_proposal": prior,
+        },
     )
-    return {"draft": proposal.model_dump()}
+    return {"draft": proposal.model_copy(update=updates).model_dump()}
 
 
 def validate_spec(spec):
     """Apply the same target membership, parameter and lane checks as the solver."""
-    catalog, _, _, _, bus_eligible = load_catalog()
     keys = (spec.segment, *(spec.segments or ()))
-    if any(key not in catalog for key in keys):
-        raise ValueError("Choose a mapped road or segment in Bukit Bintang.")
-    allowed_ids = set(Selection(spec.segment, segments=keys).selected_ids())
+    if spec.catalog == "kl":
+        roads, _, _, bus_eligible = load_city_catalog()
+        if spec.segments or spec.segment not in roads:
+            raise ValueError("Choose one mapped Kuala Lumpur block for the local study.")
+        allowed_ids = {spec.segment}
+    else:
+        catalog, _, _, _, bus_eligible = load_catalog()
+        if any(key not in catalog for key in keys):
+            raise ValueError("Choose a mapped road or segment in Bukit Bintang.")
+        allowed_ids = set(Selection(spec.segment, segments=keys).selected_ids())
     if spec.linkIds is not None and (not spec.linkIds or not allowed_ids.issuperset(spec.linkIds)):
         raise ValueError("The selected corridor contains a segment outside the named roads.")
     selected = spec.linkIds or allowed_ids
@@ -223,6 +298,9 @@ def requested_extent(proposal, turns):
 def validate_proposal(state):
     turns = [turn["text"] for turn in state["turns"] if turn["role"] == "planner"]
     draft, problem = verify_request(Proposal.model_validate(state["draft"]), turns)
+    _, requested_window = timing("\n".join(turns))
+    if state.get("catalog") == "kl":
+        return validate_city_proposal(draft, turns, problem, requested_window)
     draft, scope_problem = requested_extent(draft, turns)
     target, target_problem = check_proposal(draft)
     landmark_scenario = draft.topic == "simulate" and draft.place and not (draft.street or draft.segment_id)
@@ -245,11 +323,70 @@ def validate_proposal(state):
     })
     if spec["change"] in ("capacity", "speed"):
         spec["value"] = draft.value
+    if requested_window:
+        spec["requested_window"] = requested_window
     return {"spec": validate_spec(ScenarioSpec(**spec)), "clarification": ""}
 
 
+def validate_city_proposal(draft, turns, problem, requested_window):
+    empty = {"block_options": []}
+    if problem:
+        return {**empty, "clarification": problem}
+    if draft.topic == "place":
+        answer, problem = place_info(draft.place)
+        return {**empty, "clarification": problem or "", "answer": answer or ""}
+    if draft.topic == "roads":
+        _, names, _, _ = load_city_catalog()
+        return {**empty, "clarification": "", "answer": (
+            f"The Kuala Lumpur catalogue has {len(names):,} named roads or references. "
+            "Use street search to select a block."
+        )}
+    if draft.topic == "sources":
+        return {**empty, "clarification": "", "answer": (
+            "OpenStreetMap road data from Geofabrik are clipped to the Kuala Lumpur Federal Territory. "
+            "TrafficLens models one hour of synthetic demand on the network near the selected block."
+        )}
+    if draft.topic in ("method", "unsupported"):
+        return {**empty, "clarification": "", "answer": (
+            "This catalogue uses static traffic assignment for one representative hour around a selected road block. "
+            "Flow and travel time are modeled from synthetic trips. Live observations and event safety are outside the model."
+        )}
+    if draft.additional_streets:
+        return {**empty, "clarification": "Which single Kuala Lumpur block should I model first?"}
+    road, message, options = resolve_city(draft, turns)
+    if not road:
+        return {"clarification": message, "block_options": options}
+    if draft.topic == "road_facts":
+        return {**empty, "clarification": "", "answer": (
+            f"{road['name']} runs between {road['limits']} for {road['meters']:,.0f} m in this block. "
+            f"Segment ID {road['id']}."
+        )}
+    if draft.uncertainty:
+        return {**empty, "clarification": draft.uncertainty}
+    if draft.topic == "simulate" and draft.change == "unclear":
+        return {**empty, "clarification": "What should change for cars on this block?"}
+    if draft.period == "unclear":
+        return {**empty, "clarification": "What time should I model? For example, Saturday morning or weekday evening."}
+    change = draft.change if draft.topic == "simulate" else "baseline"
+    value = draft.value if change in ("capacity", "speed") else None
+    if change in ("capacity", "speed") and value is None:
+        prompt = "What percentage should car capacity decrease?" if change == "capacity" else "What speed cap in km/h should I use?"
+        return {**empty, "clarification": prompt}
+    try:
+        spec = validate_spec(ScenarioSpec(
+            segment=road["id"], catalog="kl", change=change,
+            period=draft.period, requested_window=requested_window, value=value,
+        ))
+    except ValueError as error:
+        return {**empty, "clarification": str(error)}
+    return {**empty, "spec": spec, "clarification": ""}
+
+
 def clarify(state):
-    answer = interrupt({"clarification": state["clarification"]})
+    answer = interrupt({
+        "clarification": state["clarification"],
+        "block_options": state.get("block_options", []),
+    })
     return {
         "turns": [
             *state["turns"],
@@ -259,10 +396,13 @@ def clarify(state):
     }
 
 
-async def run_primary(state):
-    run = await compute({"operation": "compact", "spec": state["spec"]})
+async def run_primary(state, runtime: Runtime[RunContext]):
+    stage(runtime, "intent" if state["action"] == "analyze" else "selection", "done")
+    payload = {"operation": "compact", "spec": state["spec"]}
+    emit = runtime.context["emit"]
+    run = await compute(payload, emit=emit) if emit else await compute(payload)
     draft = state.get("draft", {})
-    if draft.get("topic") == "busiest" and not draft["street"] and not draft["segment_id"]:
+    if state.get("catalog") != "kl" and draft.get("topic") == "busiest" and not draft["street"] and not draft["segment_id"]:
         return {"answer": model_flow(run, set(), run["spec"]["period"], district=True)}
     return {"result": run}
 
@@ -301,17 +441,21 @@ def report_input(run):
     return {**run, "links": targets + others[:2] + (others[-1:] if len(others) > 2 else [])}
 
 
-async def run_alternative(state):
+async def run_alternative(state, runtime: Runtime[RunContext]):
     alternative = state.get("alternative")
     comparison = None
     error = ""
     if alternative:
         spec, label = alternative_spec(state["spec"], alternative)
+        stage(runtime, "alternative", "running")
         try:
             run = await compute({"operation": "compact", "spec": spec})
             comparison = {"run": report_input(run), "earlier": alternative["change"] == "earlier", "label": label}
+            gap = run.get("study", {}).get("targetGap", .0001)
+            stage(runtime, "alternative", "done" if max(run["base"]["gap"], run["after"]["gap"]) <= gap else "warning")
         except (OSError, RuntimeError, TimeoutError):
             error = "The alternative could not run. The primary result is still available."
+            stage(runtime, "alternative", "error")
     if error and state.get("report"):
         # The last displayed comparison may describe a different option; restore primary-only evidence.
         evidence = state["primary_evidence"]
@@ -330,9 +474,17 @@ async def run_alternative(state):
     return {**result, "evidence": evidence, "comparison_error": error}
 
 
-async def report(state):
+async def report(state, runtime: Runtime[RunContext]):
+    if state["action"] == "explain":
+        stage(runtime, "saved", "done")
+    stage(runtime, "briefing", "running")
     evidence = state["evidence"]
-    briefing = {"headline": "", "findings": [], "evidence": evidence, "ai": False}
+    briefing = {
+        "headline": "", "findings": [], "evidence": evidence, "ai": False,
+        "follow_up": bool(state.get("focus")),
+        "compared": bool(state.get("alternative")) and not state.get("comparison_error"),
+        "baseline": state["spec"]["change"] == "baseline",
+    }
     try:
         draft = await asyncio.wait_for(
             openai_output(
@@ -379,7 +531,7 @@ def qualitative_text(text, limit):
 
 
 def build_graph():
-    graph = StateGraph(State)
+    graph = StateGraph(State, context_schema=RunContext)
     graph.add_node(interpret)
     graph.add_node(validate_proposal)
     graph.add_node(clarify)
@@ -417,8 +569,11 @@ GRAPH = build_graph()
 LOCKS: dict[str, asyncio.Lock] = {}
 
 
-async def advance(request):
+async def advance(request, emit=None):
     action = request.get("action", "analyze")
+    catalog = request.get("catalog", "p120")
+    if catalog not in ("p120", "kl"):
+        raise ValueError("Choose a supported road catalogue.")
     thread_id = request.get("thread_id")
     if action in ("analyze", "manual"):
         thread_id = uuid4().hex
@@ -429,12 +584,18 @@ async def advance(request):
     async with LOCKS.setdefault(thread_id, asyncio.Lock()):
         saved = await GRAPH.aget_state(config)
         if action == "analyze":
+            if catalog == "kl":
+                load_city_catalog()
             step = {
                 "action": action,
+                "catalog": catalog,
                 "turns": [{"role": "planner", "text": question(request)}],
             }
         elif action == "manual":
             raw = ScenarioSpec.model_validate(request.get("spec"))
+            if catalog == "kl" or raw.catalog == "kl":
+                catalog = "kl"
+                raw = raw.model_copy(update={"catalog": "kl"})
             # Unversioned three-field inputs were originally issued for five demonstration blocks.
             if "catalog" not in request and raw.model_fields_set <= {"segment", "change", "period", "tripCount"}:
                 preset = "block:" + raw.segment
@@ -448,6 +609,7 @@ async def advance(request):
             )
             step = {
                 "action": action,
+                "catalog": catalog,
                 "turns": [],
                 "spec": spec,
                 "alternative": alternative,
@@ -475,8 +637,10 @@ async def advance(request):
         else:
             raise ValueError("Unknown planning action.")
 
-        state = await GRAPH.ainvoke(step, config)
+        state = await GRAPH.ainvoke(step, config, context={"emit": emit})
         if pending := state.get("__interrupt__"):
+            if emit:
+                emit({"stage": "intent", "status": "warning"})
             return {
                 "thread_id": thread_id,
                 "interrupt_id": pending[0].id,

@@ -33,7 +33,7 @@ function briefingEvidence(primary, alternative) {
     const count = Math.abs(change) < 0.01 ? "fewer than 0.01" : number(Math.abs(change), 2);
     return `${label}, ${count} of ${number(run.trips)} requested synthetic trips ${change > 0 ? "lose" : "gain"} a connected route. Average times and network totals cover the trips that can reach their destination in each run.`;
   };
-  const converged = run => Math.max(run.base.gap, run.after.gap) <= GAP;
+  const converged = assignmentConverged;
   const receiving = run => {
     const ids = selectedIds(run);
     return run.links.filter(link => !ids.has(link.id)).sort((a, b) => b.delta - a.delta);
@@ -50,7 +50,14 @@ function briefingEvidence(primary, alternative) {
     return evidence;
   }
 
-  evidence.scope = `The primary run holds ${number(primary.trips)} synthetic car trips fixed for one modeled hour on the Bukit Bintang district routing network. The figures describe modeled traffic under these assumptions.`;
+  const area = primary.study
+    ? `a local Kuala Lumpur road network within about ${primary.study.radiusKm} km of the selected block`
+    : "the Bukit Bintang district routing network";
+  evidence.scope = `${PERIODS[primary.spec.period][0]} · ${number(primary.trips)} synthetic car trips in one modeled hour on ${area}.`;
+  if (primary.spec.requested_window) {
+    const requested = primary.spec.requested_window.replace(/\.$/, '');
+    evidence.scope += ` Requested time: ${requested}. The run uses the profile at the start of the window.`;
+  }
   const ids = selectedIds(primary);
   const targets = primary.links.filter(link => ids.has(link.id));
   const busiest = targets.reduce((peak, link) => !peak || link.before > peak.before ? link : peak, null);
@@ -64,6 +71,7 @@ function briefingEvidence(primary, alternative) {
     const timeFinding = primaryDelay === null ? "Mean completed-trip time is unavailable when no trips complete."
       : `The change in mean time is ${meanChangeText(primaryDelay)} seconds per completed trip.`;
     evidence.travel_time = `Across the modeled area, total travel time goes from ${number(primary.base.minutes / 60, 2)} to ${number(primary.after.minutes / 60, 2)} vehicle-hours. ${timeFinding}`;
+    evidence.mean_delay = timeFinding;
     if (busiest) {
       evidence.target = targets.length === 1 ? shift(busiest)
         : `The selection covers ${number(targets.length)} segments. Busiest at baseline, ${shift(busiest)}`;
@@ -123,6 +131,39 @@ function briefingEvidence(primary, alternative) {
     evidence.comparison = "To test an earlier start, enter an estimate of trips for the preceding hour and compare both effects against their respective baselines.";
   }
   return evidence;
+}
+
+function compactBrief(briefing) {
+  const {evidence} = briefing;
+  const items = [];
+  const add = (label, text) => { if (text) items.push([label,text]); };
+  add('Access', evidence.accessibility);
+  add('Solver', evidence.solver);
+  const selected = briefing.follow_up && briefing.findings?.find(finding =>
+    !['scope','accessibility','solver'].includes(finding.evidence_id) && evidence[finding.evidence_id]
+  );
+  const headline = evidence.solver ? 'The simulation estimates are provisional.'
+    : briefing.headline || evidence.recommendation || evidence.mean_delay || 'Estimated traffic on the selected roads.';
+  if (selected) add('From this run', evidence[selected.evidence_id]);
+  else if (!evidence.solver) {
+    add('Selected roads', evidence.target);
+    if (briefing.compared) {
+      add('Tested alternative', [evidence.comparison, evidence.alternative_accessibility,
+        evidence.recommendation === headline ? '' : evidence.recommendation].filter(Boolean).join(' '));
+    } else {
+      add('Nearby traffic', evidence.receiving_road);
+      if (items.length < 3 && headline !== evidence.mean_delay) {
+        add('Travel time', evidence.mean_delay || evidence.travel_time);
+      }
+    }
+  }
+  if (briefing.compared && !items.some(([label]) => label === 'Tested alternative')) {
+    add('Alternative access', evidence.alternative_accessibility);
+  }
+  return {
+    headline, items,
+    assumptions: [evidence.scope, briefing.compared && evidence.alternative_scope].filter(Boolean).join(' ')
+  };
 }
 
 // Mandatory evidence remains visible even if the Reporter omits it or requests unknown IDs.

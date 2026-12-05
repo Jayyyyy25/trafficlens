@@ -1,3 +1,6 @@
 .env*
 __pycache__/
 .venv/
+data/osm-cache/
+data/kuala-lumpur.json
+data/kuala-lumpur.json.part

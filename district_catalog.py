@@ -11,13 +11,17 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
+from demand_profiles import Period
 
 ROOT = Path(__file__).resolve().parent
 PERIOD_LABELS = {
     "am": "weekday morning peak",
     "pm": "weekday evening peak",
     "weekend": "weekend midday",
+    "weekend_am": "weekend morning",
+    "weekend_pm": "weekend evening",
     "offpeak": "weekday off-peak",
+    "night": "night",
 }
 
 
@@ -41,7 +45,7 @@ class Proposal(BaseModel):
     segment_id: str
     change: Literal["closure", "capacity", "speed", "bus", "unclear"]
     value: float | None
-    period: Literal["weekend", "am", "pm", "offpeak", "unclear"]
+    period: Period | Literal["unclear"]
     uncertainty: str
 
 
@@ -344,7 +348,7 @@ def check_proposal(proposal):
     if proposal.period == "unclear":
         return (
             None,
-            "Which hour should I model: weekday morning peak, evening peak, off-peak, or weekend midday?",
+            "What time should I model? For example, Saturday morning or weekday evening.",
         )
     if proposal.topic != "simulate":
         return target, None
@@ -515,9 +519,10 @@ INTENT_INSTRUCTIONS = """You are the Intent Agent in a hypothetical traffic-scen
                     A street event alone leaves access unclear; reserving a street exclusively for runners implies
                     closure. Capacity is percentage REDUCTION: halving = 50, remaining at 60 percent = 40. Lane
                     conversion is bus only for an explicit bus lane. Speed is a specified new limit in km/h.
-                    Never invent a missing number. Supported hours: weekday morning peak am, evening peak pm,
-                    weekday offpeak, weekend midday (Saturday/Sunday alone defaults to weekend midday). A specified
-                    period outside these profiles, ambiguous multi-road route, rolling closure, directional-only intervention
-                    or conflicting extents cannot be silently broadened. For unresolved qualifiers outside these supported options, write a direct clarification question in uncertainty. Clear it when resolved.
+                    Never invent a missing number. Supported profiles are weekday am, pm and offpeak, weekend,
+                    weekend_am, weekend_pm and night. The app maps clock windows to a profile for one modeled hour.
+                    Use the resolved_period from the app when present. The app verifies timing and geography, so leave
+                    uncertainty empty for a missing time or block. Use uncertainty for a rolling closure, a directional-only
+                    intervention or a conflicting extent that needs an explicit choice.
                     If the user asks only about baseline flow, do not assign a road change. Use unclear or null and
                     empty strings for absent fields; do not copy the reviewer's clarification question as a user fact."""

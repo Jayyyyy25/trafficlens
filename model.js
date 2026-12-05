@@ -4,6 +4,7 @@ const PERIODS = MODEL_PARAMETERS.periods;
 const CHANGES = {baseline:'Existing network',closure:'Street closure',capacity:'Capacity reduction',speed:'Speed cap',bus:'Dedicated bus lane'};
 const ZONES = NETWORK.zones;
 const GAP = 0.0001, LIMIT = 100;
+const IS_CITY = NETWORK.catalogName === 'kl';
 const busLinks = new Set(NETWORK.busEligible);
 const byLink = new Map(NETWORK.links.map(l => [l.id,l]));
 const nodeIndex = new Map();
@@ -15,8 +16,9 @@ function busEligible(target,ids=NETWORK.targets[target]){
 
 function selectedLinks(spec){
   const targets=[spec.segment,...(spec.segments??[])];
-  if(!targets.every(t=>Object.hasOwn(SEGMENTS,t)))throw Error('Choose a mapped road or segment in Bukit Bintang.');
+  if(!targets.every(t=>Object.hasOwn(SEGMENTS,t)))throw Error('Choose a mapped road or segment in the active catalogue.');
   const allowed=new Set(targets.flatMap(t=>NETWORK.targets[t]));
+  if(IS_CITY && allowed.size !== 1)throw Error('Choose one mapped Kuala Lumpur block for the local study.');
   if(spec.linkIds===undefined)return [...allowed];
   if(!Array.isArray(spec.linkIds)||!spec.linkIds.length||!spec.linkIds.every(id=>allowed.has(id))){
     throw Error('The selected corridor contains a segment outside the named roads.');
@@ -39,14 +41,14 @@ function linkParameters(link,direction='forward',edit='',value){
     sourceLanes:directional?'OSM directional lanes':shared?(link.oneway?'OSM lanes':'OSM total lanes, assumed directional split'):'Assumed lane count',
     sourceSpeed:mapped?'OSM speed limit as free-flow proxy':'Assumed road-class speed',perLaneCapacity};
 }
-function graph(spec){
+function graph(spec, links=NETWORK.links, indices=nodeIndex){
   const targets=new Set(spec?selectedLinks(spec):[]),arcs=[];
-  for(const l of NETWORK.links){
+  for(const l of links){
     const edit=targets.has(l.id)?spec.change:'';
     if(edit==='closure')continue;
     const add=(from,to,direction)=>{
       const p=linkParameters(l,direction,edit,spec?.value);
-      arcs.push({from,to,id:l.id,u:nodeIndex.get(from),v:nodeIndex.get(to),capacity:p.capacity,free:l.meters*.06/p.speed,km:l.meters/1000});
+      arcs.push({from,to,id:l.id,u:indices.get(from),v:indices.get(to),capacity:p.capacity,free:l.meters*.06/p.speed,km:l.meters/1000});
     };
     add(l.a,l.b,'forward');
     if(!l.oneway)add(l.b,l.a,'backward');
@@ -56,8 +58,7 @@ function graph(spec){
 
 // Indexed heap with decrease-key and reused typed buffers keeps district-wide
 // shortest-path assignment feasible in both the browser and the Node worker.
-function router(arcs){
-  const count=nodeIndex.size;
+function router(arcs,count=nodeIndex.size){
   const head=new Int32Array(count).fill(-1),next=new Int32Array(arcs.length),to=new Int32Array(arcs.length);
   for(let i=arcs.length-1;i>=0;i--){const a=arcs[i];next[i]=head[a.u];head[a.u]=i;to[i]=a.v}
   const dist=new Float64Array(count),previous=new Int32Array(count),heap=new Int32Array(count),position=new Int32Array(count);
@@ -95,27 +96,28 @@ function router(arcs){
   }
   return tree;
 }
-function demand(period,arcs,tripCount=PERIODS[period][1]){
-  const shortest=router(arcs),cost=arcs.map(a=>a.free),rows=[];
-  ZONES.forEach((o,i)=>{
-    const {dist}=shortest(nodeIndex.get(o),cost);
-    NETWORK.destinations.forEach((d,j)=>{
+function demand(period,arcs,tripCount=PERIODS[period][1],indices=nodeIndex,origins=ZONES,destinations=NETWORK.destinations){
+  const shortest=router(arcs,indices.size),cost=arcs.map(a=>a.free),rows=[];
+  origins.forEach((o,i)=>{
+    const {dist}=shortest(indices.get(o),cost);
+    destinations.forEach((d,j)=>{
       if(o===d)return;
       // Synthetic preferences over actual mapped junction locations.
-      const origin=period==='pm'?j:i,destination=period==='pm'?i:j;
-      const weight=(1+(origin*7%5)*.2)*(1+(destination*3%7)*.18)*Math.exp(-.35*dist[nodeIndex.get(d)]);
+      const evening=period==='pm'||period==='weekend_pm';
+      const origin=evening?j:i,destination=evening?i:j;
+      const weight=(1+(origin*7%5)*.2)*(1+(destination*3%7)*.18)*Math.exp(-.35*dist[indices.get(d)]);
       rows.push({o,d,weight});
     });
   });
   const sum=rows.reduce((s,row)=>s+row.weight,0);
   return rows.map(r=>({...r,trips:r.weight*tripCount/sum}));
 }
-function assignment(arcs,od){
-  const shortest=router(arcs),groups=new Map(),n=arcs.length;
+function assignment(arcs,od,indices=nodeIndex,gapTarget=GAP,limit=LIMIT){
+  const shortest=router(arcs,indices.size),groups=new Map(),n=arcs.length;
   for(const r of od){
-    const origin=nodeIndex.get(r.o);
+    const origin=indices.get(r.o);
     if(!groups.has(origin))groups.set(origin,[]);
-    groups.get(origin).push({destination:nodeIndex.get(r.d),trips:r.trips});
+    groups.get(origin).push({destination:indices.get(r.d),trips:r.trips});
   }
   const flow=new Float64Array(n),aux=new Float64Array(n),cost=new Float64Array(n);
   const free=new Float64Array(n),coefficient=new Float64Array(n);
@@ -138,7 +140,7 @@ function assignment(arcs,od){
     }
   }
   cost.set(free);load();flow.set(aux);
-  for(let iter=1;iter<=LIMIT;iter++){
+  for(let iter=1;iter<=limit;iter++){
     let minutes=0,best=0;
     for(let i=0;i<n;i++){
       const v=flow[i],v2=v*v;
@@ -147,7 +149,7 @@ function assignment(arcs,od){
     load();
     for(let i=0;i<n;i++)best+=aux[i]*cost[i];
     const gap=minutes?Math.max(0,(minutes-best)/minutes):0;
-    if(gap<=GAP||iter===LIMIT){
+    if(gap<=gapTarget||iter===limit){
       const volumes={};let km=0;
       for(let i=0;i<n;i++){const a=arcs[i];volumes[a.id]=(volumes[a.id]||0)+flow[i];km+=a.km*flow[i]}
       return {minutes,km,gap,iter,volumes,flow:Array.from(flow),servedTrips:total-unservedTrips,unservedTrips};
@@ -169,7 +171,62 @@ function assignment(arcs,od){
   }
 }
 const baselineCache=new Map();
-function simulate(spec){
+function cityStudy(target){
+  const radiusKm = 1;
+  const distance = (a,b) => Math.hypot((a[0]-b[0])*111, (a[1]-b[1])*111.2);
+  const endpoints = [target.points[0], target.points.at(-1)];
+  const links = NETWORK.links.filter(link => link.id === target.id ||
+    [link.points[0], link.points.at(-1)].every(point => endpoints.some(end => distance(end,point) <= radiusKm)));
+  const nodes = new Map(), forward = new Map(), reverse = new Map();
+  const append = (map, from, to) => {
+    if (!map.has(from)) map.set(from, []);
+    map.get(from).push(to);
+  };
+  for (const link of links) {
+    nodes.set(link.a, link.points[0]);
+    nodes.set(link.b, link.points.at(-1));
+    append(forward,link.a,link.b);
+    append(reverse,link.b,link.a);
+    if (!link.oneway) {
+      append(forward,link.b,link.a);
+      append(reverse,link.a,link.b);
+    }
+  }
+  const reach = (origin, adjacency) => {
+    const seen = new Set([origin]);
+    for (const node of seen) for (const next of adjacency.get(node) || []) seen.add(next);
+    return seen;
+  };
+  const center = endpoints[0].map((value,i) => (value+endpoints[1][i])/2);
+  const ordered = [...nodes.keys()].sort((a,b) => distance(nodes.get(a),center)-distance(nodes.get(b),center));
+  const checked = new Set();
+  let core = [];
+  for (const node of ordered) {
+    if (checked.has(node)) continue;
+    const incoming = reach(node,reverse);
+    const connected = [...reach(node,forward)].filter(other => incoming.has(other));
+    if (connected.length > core.length) core = connected;
+    if (core.length >= 12) break;
+    for (const member of connected) checked.add(member);
+  }
+  if (core.length < 2) throw Error('Too few connected junctions to model traffic around this block.');
+  const zones = [core[0]];
+  while (zones.length < Math.min(12,core.length)) {
+    const spread = node => Math.min(...zones.map(zone => distance(nodes.get(node),nodes.get(zone))));
+    zones.push(core.filter(node => !zones.includes(node)).reduce((a,b) => spread(a)>=spread(b) ? a : b));
+  }
+  const indices = new Map([...nodes.keys()].map((id,index) => [id,index]));
+  return {links, indices, zones, study: {
+    radiusKm, targetGap:.001, iterationLimit:350, zoneCount:zones.length,
+    linkIds:links.map(link => link.id)
+  }};
+}
+
+function assignmentConverged(run) {
+  return Math.max(run.base.gap,run.after.gap) <= (run.study?.targetGap ?? GAP);
+}
+
+function simulate(spec, progress=()=>{}){
   if(!Object.hasOwn(CHANGES,spec.change)||!Object.hasOwn(PERIODS,spec.period))throw Error('Choose a supported intervention and period.');
   if(spec.segments!==undefined&&!Array.isArray(spec.segments))throw Error('A route must list valid road IDs.');
   const targetIds=selectedLinks(spec);
@@ -180,24 +237,35 @@ function simulate(spec){
   }
   const tripCount=spec.tripCount ?? PERIODS[spec.period][1];
   if(!Number.isSafeInteger(tripCount)||tripCount<=0)throw Error('Enter a positive whole number of trips.');
-  const key=spec.period+':'+tripCount;
+  const area = IS_CITY ? cityStudy(byLink.get(targetIds[0])) : null;
+  const linksInStudy = area?.links ?? NETWORK.links;
+  const indices = area?.indices ?? nodeIndex;
+  const baseGraph = graph(null,linksInStudy,indices);
+  progress({stage:'network',status:'done',links:baseGraph.length,local:IS_CITY});
+  progress({stage:'scenario',status:'done'});
+  progress({stage:'simulation',status:'running'});
+  const solve = (arcs,od) => assignment(arcs,od,indices,area?.study.targetGap,area?.study.iterationLimit);
+  const key=spec.period+':'+tripCount+(IS_CITY?':'+targetIds[0]:'');
   let baseline=baselineCache.get(key);
   if(baseline){
     baselineCache.delete(key);
   }else{
-    const arcs=graph(),od=demand(spec.period,arcs,tripCount);
-    baseline={od,base:assignment(arcs,od)};
+    const od=demand(spec.period,baseGraph,tripCount,indices,area?.zones,area?.zones);
+    baseline={od,base:solve(baseGraph,od)};
     // Each OD table spans the district. Bound memory when comparing custom hourly estimates.
     if(baselineCache.size>=4)baselineCache.delete(baselineCache.keys().next().value);
   }
   baselineCache.set(key,baseline);
   const {od,base}=baseline;
-  const after=spec.change==='baseline'?base:assignment(graph(spec),od);
-  const links=NETWORK.links.map(l=>{
+  const after=spec.change==='baseline'?base:solve(graph(spec,linksInStudy,indices),od);
+  const links=linksInStudy.map(l=>{
     const before=base.volumes[l.id]||0,post=after.volumes[l.id]||0;
     return {...l,before,after:post,delta:post-before};
   });
-  return {spec:{...spec},base,after,links,trips:tripCount,targetIds};
+  const result = {spec:{...spec},base,after,links,trips:tripCount,targetIds};
+  if (area) result.study = area.study;
+  progress({stage:'simulation',status:assignmentConverged(result)?'done':'warning'});
+  return result;
 }
 
 // Both consumers already have the immutable geometry and only display aggregate diagnostics.

@@ -131,6 +131,22 @@ class PlanningHTTPTest(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertTrue(content)
 
+    def test_stream_events_and_compact_result(self):
+        spec = {"segment": "street:Jalan Alor", "change": "closure", "period": "weekend"}
+        status, content = self.request("/api/analyze", {"action": "manual", "spec": spec},
+                                       Accept="application/x-ndjson")
+        self.assertEqual(status, 200)
+        events = [json.loads(line) for line in content.splitlines()]
+        stages = [(event["stage"], event["status"]) for event in events if event["event"] == "progress"]
+        self.assertEqual(stages, [
+            ("selection", "done"), ("network", "done"), ("scenario", "done"),
+            ("simulation", "running"), ("simulation", "done"), ("briefing", "running"),
+        ])
+        final = events[-1]
+        self.assertEqual(final["event"], "result")
+        self.assertEqual(len(final["outcome"]["result"]["targetIds"]), 9)
+        self.assertIn("linkFlows", final["outcome"]["result"])
+
 
 if __name__ == "__main__":
     unittest.main()
