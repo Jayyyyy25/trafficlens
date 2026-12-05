@@ -5,7 +5,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Annotated, Literal, TypedDict
 from uuid import uuid4
 
 from langgraph.checkpoint.memory import InMemorySaver
@@ -14,41 +14,47 @@ from langgraph.types import Command, interrupt
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, ConfigDict, Field
 
+from district_catalog import (
+    INTENT_INSTRUCTIONS,
+    Proposal,
+    Selection,
+    catalog_info,
+    check_proposal,
+    facts,
+    load_catalog,
+    model_flow,
+    normalize,
+    place_info,
+    verify_request,
+)
+
 ROOT = Path(__file__).resolve().parent
-CATALOG = json.loads((ROOT / "data/scenarios.json").read_text())
-CHANGES = {
-    "closure": "Full closure",
-    "capacity": "Half capacity",
-    "speed": "20 km/h speed limit",
-    "bus": "Dedicated bus lane",
-}
-BUS_SEGMENT = "472212637-0"
+CHANGE_LABELS = {"closure": "Full closure", "bus": "Dedicated bus lane"}
 
 Change = Literal["closure", "capacity", "speed", "bus"]
 Period = Literal["weekend", "am", "pm", "offpeak"]
+TripCount = Annotated[int, Field(strict=True, gt=0, le=2**53 - 1)]
 
 
 class Record(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class Proposal(Record):
-    status: Literal["ready", "needs_clarification"]
-    street: str | None
-    change: Change | None
-    period: Period | None
-    clarification: str | None
-
-
 class ScenarioSpec(Record):
     segment: str
-    change: Change
+    change: Change | Literal["baseline"]
     period: Period
+    value: float | None = Field(default=None, strict=True, allow_inf_nan=False)
+    tripCount: TripCount | None = None
+    segments: list[str] | None = None
+    linkIds: list[str] | None = None
+    extent: str | None = None
 
 
 class Alternative(Record):
     change: Change | Literal["earlier"]
-    trip_count: int | None = Field(default=None, strict=True, gt=0, le=2**53 - 1)
+    trip_count: TripCount | None = None
+    value: float | None = Field(default=None, strict=True, allow_inf_nan=False)
 
 
 class Finding(Record):
@@ -70,9 +76,11 @@ class State(TypedDict, total=False):
     spec: dict
     result: dict
     alternative: dict | None
-    comparison: dict | None
     comparison_error: str
     report: dict
+    answer: str
+    evidence: dict
+    primary_evidence: dict
 
 
 async def openai_output(schema, instructions, data):
@@ -100,7 +108,7 @@ async def compute(payload):
     )
     try:
         output, _ = await asyncio.wait_for(
-            process.communicate(json.dumps(payload).encode()), 15
+            process.communicate(json.dumps(payload).encode()), 90
         )
     finally:
         if process.returncode is None:
@@ -112,73 +120,102 @@ async def compute(payload):
 
 
 async def interpret(state):
+    catalog = load_catalog()[0]
+    presets = {key: catalog[key] for key in catalog_info()["blockTargets"]}
     proposal = await openai_output(
         Proposal,
-        "Extract a single-block road change from the conversation. Use the exact catalog street. "
-        "Carry earlier details forward unless the planner changes them. A race or market alone "
-        "leaves car access unclear. Exclusive use for runners implies full closure. Half capacity "
-        "means a 50% reduction and speed means a 20 km/h limit. Bus means one lane on Jalan Mesui. "
-        "The modeled periods are weekend midday, weekday morning peak, weekday evening peak and "
-        "weekday off-peak. Weekend alone maps to weekend midday. For exact hours that do not "
-        "match a supported profile, a multi-block event, incompatible endpoints, rolling closure, "
-        "or unsupported intervention, ask whether a supported approximation is acceptable. "
-        "Use null for missing fields. Choose needs_clarification only when a decision is unresolved "
-        "and write a direct question. If the planner answers the previous question, carry that "
-        "answer forward and resolve the decision. A catalog street by itself refers to its listed "
-        "block. The planner does not need to repeat the bounding junctions. Example: after "
-        "a Saturday midday Jalan Alor marathon proposal, 'Close that block to all cars and "
-        "reserve it for runners' means status ready, street Jalan Alor, change closure, "
-        "period weekend, clarification null. Do not ask the planner to restate a resolved scenario.",
-        {"conversation": state["turns"], "catalog": list(CATALOG.values())},
+        INTENT_INSTRUCTIONS,
+        {"conversation": state["turns"], "block_presets": presets},
     )
     return {"draft": proposal.model_dump()}
 
 
 def validate_spec(spec):
-    if spec.segment not in CATALOG:
-        raise ValueError("Choose a listed road segment.")
-    if spec.change == "bus" and spec.segment != BUS_SEGMENT:
-        raise ValueError(
-            "The bus-lane change is available on the selected Jalan Mesui segment."
-        )
-    return spec.model_dump()
+    """Apply the same target membership, parameter and lane checks as the solver."""
+    catalog, _, _, _, bus_eligible = load_catalog()
+    keys = (spec.segment, *(spec.segments or ()))
+    if any(key not in catalog for key in keys):
+        raise ValueError("Choose a mapped road or segment in Bukit Bintang.")
+    allowed_ids = set(Selection(spec.segment, segments=keys).selected_ids())
+    if spec.linkIds is not None and (not spec.linkIds or not allowed_ids.issuperset(spec.linkIds)):
+        raise ValueError("The selected corridor contains a segment outside the named roads.")
+    selected = spec.linkIds or allowed_ids
+    if spec.change == "bus" and not bus_eligible.issuperset(selected):
+        raise ValueError("Bus conversion requires at least two mapped lanes per affected direction.")
+    if spec.value is not None:
+        limits = {"speed": (5, 120), "capacity": (1, 99)}.get(spec.change)
+        if limits is None or not limits[0] <= spec.value <= limits[1]:
+            raise ValueError("The scenario parameter is outside its supported range.")
+    return spec.model_dump(exclude_none=True)
+
+
+def requested_block(proposal, turns):
+    """Use the most recent explicit road extent in planner turns."""
+    if proposal.topic not in ("simulate", "baseline_flow", "busiest", "road_facts"):
+        return proposal, None
+    catalog, _, _, lookup, _ = load_catalog()
+    supplied_id = proposal.segment_id.strip()
+    street = proposal.street.strip() or catalog.get(supplied_id, ("",))[0]
+    # An explicit raw ID and an older block preset can refer to different extents.
+    # Match those alongside whole-street and block phrases so a later correction wins.
+    road = rf"(?:road|street|length|mapped (?:road|street|extent)|{re.escape(street)})" if street else r"(?:road|street|length|mapped extent)"
+    scope_words = [
+        rf"(?P<whole>\b(?:all(?:\s+of)?|whole(?:\s+of)?|entire|full)\s+(?:the\s+)?{road}\b|"
+        r"\ball\s+(?:the\s+)?(?:mapped\s+)?(?:sections|segments|blocks)\b)",
+        r"(?P<single>\b(?:a|one|that|this|the|listed|selected|legacy|sample|original|single)\s+block\b|"
+        r"\b(?:a|one|single)\s+segment\b|\bpreset\b)",
+    ]
+    if street:
+        scope_words.append(rf"(?P<named_block>\b{re.escape(street)}\s+block\b)")
+    if supplied_id:
+        scope_words.append(rf"(?P<explicit>(?<![\w.:\-]){re.escape(supplied_id)}(?![\w.\-]))")
+    scope = re.compile("|".join(scope_words), re.I)
+    latest = next(
+        (matches[-1].lastgroup for turn in reversed(turns) if (matches := list(scope.finditer(turn)))),
+        None,
+    )
+    if latest == "explicit":
+        return proposal, None
+    unbound = proposal.model_copy(update={"segment_id": ""})
+    if latest == "whole":
+        return unbound.model_copy(update={"street": street, "endpoint_a": "", "endpoint_b": ""}), None
+    if proposal.endpoint_a or proposal.endpoint_b or proposal.additional_streets:
+        return unbound, None
+    if latest in ("single", "named_block"):
+        matches = lookup.get(normalize(street), set())
+        for preset in catalog_info()["blockTargets"]:
+            if catalog[preset][0] in matches:
+                return unbound.model_copy(update={"segment_id": preset}), None
+        return unbound, "Which mapped segment ID or two bounding junctions identify the requested block?"
+    return unbound, None
 
 
 def validate_proposal(state):
-    draft = Proposal.model_validate(state["draft"])
-    if draft.status == "needs_clarification":
-        return {
-            "clarification": draft.clarification
-            or "What detail should I use for the proposed arrangement?"
-        }
-    request_text = "\n".join(
-        turn["text"] for turn in state["turns"] if turn["role"] == "planner"
-    )
-    if (
-        len(state["turns"]) == 1
-        and re.search(r"\b(race|marathon|market|parade)\b", request_text, re.I)
-        and not re.search(
-            r"\b(close|closed|closure|no cars|no vehicles|exclude|divert|exclusively|pedestrian.only|car.free|runners only|only runners|half capacity|half the capacity|50\s*%)",
-            request_text,
-            re.I,
-        )
-    ):
-        return {"clarification": "How will car access change during the event?"}
-    street = " ".join((draft.street or "").split()).casefold()
-    segment = next(
-        (key for key, row in CATALOG.items() if row[0].casefold() == street), None
-    )
-    if not segment or not draft.change or not draft.period:
-        return {
-            "clarification": "Which listed block, car-access change and demand period should I model?"
-        }
-    try:
-        spec = validate_spec(
-            ScenarioSpec(segment=segment, change=draft.change, period=draft.period)
-        )
-    except ValueError as error:
-        return {"clarification": str(error)}
-    return {"spec": spec, "clarification": ""}
+    turns = [turn["text"] for turn in state["turns"] if turn["role"] == "planner"]
+    draft, problem = verify_request(Proposal.model_validate(state["draft"]), turns)
+    draft, scope_problem = requested_block(draft, turns)
+    target, target_problem = check_proposal(draft)
+    landmark_scenario = draft.topic == "simulate" and draft.place and not (draft.street or draft.segment_id)
+    if draft.topic == "place" or landmark_scenario:
+        answer, place_problem = place_info(draft.place)
+        if place_problem:
+            return {"clarification": place_problem}
+        if draft.topic == "place":
+            return {"answer": answer, "clarification": ""}
+        return {"clarification": f"{answer} Which road and extent should the scenario affect?"}
+    problem = problem or scope_problem or target_problem or draft.uncertainty.strip()
+    if problem:
+        return {"clarification": problem}
+    if draft.topic not in ("simulate", "baseline_flow", "busiest"):
+        return {"answer": facts(draft.topic, target), "clarification": ""}
+    spec = target.configure({
+        "segment": target.key,
+        "change": draft.change if draft.topic == "simulate" else "baseline",
+        "period": draft.period,
+    })
+    if spec["change"] in ("capacity", "speed"):
+        spec["value"] = draft.value
+    return {"spec": validate_spec(ScenarioSpec(**spec)), "clarification": ""}
 
 
 def clarify(state):
@@ -193,52 +230,78 @@ def clarify(state):
 
 
 async def run_primary(state):
-    return {"result": await compute(state["spec"])}
+    run = await compute({"operation": "compact", "spec": state["spec"]})
+    draft = state.get("draft", {})
+    if draft.get("topic") == "busiest" and not draft["street"] and not draft["segment_id"]:
+        return {"answer": model_flow(run, set(), run["spec"]["period"], district=True)}
+    return {"result": run}
 
 
 def alternative_spec(spec, alternative):
     option = Alternative.model_validate(alternative)
     if option.change == "earlier":
-        if option.trip_count is None:
+        if option.trip_count is None or option.value is not None:
             raise ValueError("Enter an estimate of car trips for the earlier hour.")
-        return dict(
-            spec, tripCount=option.trip_count
-        ), "One hour earlier under the supplied demand estimate"
-    if option.trip_count is not None or option.change == spec["change"]:
+        return dict(spec, tripCount=option.trip_count), "One hour earlier under the supplied demand estimate"
+    if option.trip_count is not None:
+        raise ValueError("An alternative arrangement uses the same demand as the primary scenario.")
+    candidate = dict(spec, change=option.change)
+    candidate.pop("value", None)
+    if option.value is not None:
+        candidate["value"] = option.value
+    candidate = validate_spec(ScenarioSpec(**candidate))
+    default = {"capacity": 50, "speed": 20}.get(option.change)
+    value = candidate.get("value", default)
+    if option.change == spec["change"] and value == spec.get("value", default):
         raise ValueError("Choose a different traffic arrangement.")
-    candidate = validate_spec(ScenarioSpec(**dict(spec, change=option.change)))
-    return candidate, CHANGES[option.change]
+    if option.change == "capacity":
+        label = f"{value:g}% capacity reduction"
+    elif option.change == "speed":
+        label = f"{value:g} km/h speed limit"
+    else:
+        label = CHANGE_LABELS[option.change]
+    return candidate, label
+
+
+def report_input(run):
+    """Retain the target, two largest diversions and largest decrease for Reporter evidence."""
+    target_ids = set(run["targetIds"])
+    targets = [link for link in run["links"] if link["id"] in target_ids]
+    others = sorted((link for link in run["links"] if link["id"] not in target_ids), key=lambda link: -link["delta"])
+    return {**run, "links": targets + others[:2] + (others[-1:] if len(others) > 2 else [])}
 
 
 async def run_alternative(state):
     alternative = state.get("alternative")
-    if alternative is None:
-        return {"comparison": None, "comparison_error": ""}
-    spec, label = alternative_spec(state["spec"], alternative)
-    try:
-        run = await compute(spec)
-    except (OSError, RuntimeError, TimeoutError):
+    comparison = None
+    error = ""
+    if alternative:
+        spec, label = alternative_spec(state["spec"], alternative)
+        try:
+            run = await compute({"operation": "compact", "spec": spec})
+            comparison = {"run": report_input(run), "earlier": alternative["change"] == "earlier", "label": label}
+        except (OSError, RuntimeError, TimeoutError):
+            error = "The alternative could not run. The primary result is still available."
+    if error and state.get("report"):
+        # The last displayed comparison may describe a different option; restore primary-only evidence.
+        evidence = state["primary_evidence"]
         return {
-            "comparison_error": "The alternative could not run. The primary result is still available."
+            "comparison_error": error, "evidence": evidence,
+            "report": {"headline": "", "findings": [], "evidence": evidence, "ai": False},
         }
-    return {
-        "comparison_error": "",
-        "comparison": {
-            "run": run,
-            "earlier": alternative["change"] == "earlier",
-            "label": label,
-        },
-    }
+    primary = report_input(state["result"])
+    result = {}
+    if not state.get("primary_evidence"):
+        result["primary_evidence"] = await compute({"operation": "evidence", "primary": primary})
+    if comparison:
+        evidence = await compute({"operation": "evidence", "primary": primary, "alternative": comparison})
+    else:
+        evidence = result.get("primary_evidence") or state["primary_evidence"]
+    return {**result, "evidence": evidence, "comparison_error": error}
 
 
 async def report(state):
-    evidence = await compute(
-        {
-            "operation": "evidence",
-            "primary": state["result"],
-            "alternative": state.get("comparison"),
-        }
-    )
+    evidence = state["evidence"]
     briefing = {"headline": "", "findings": [], "evidence": evidence, "ai": False}
     try:
         draft = await asyncio.wait_for(
@@ -306,11 +369,11 @@ def build_graph():
     graph.add_edge("interpret", "validate_proposal")
     graph.add_conditional_edges(
         "validate_proposal",
-        lambda state: bool(state["clarification"]),
-        {True: "clarify", False: "run_primary"},
+        lambda state: "clarify" if state["clarification"] else "answer" if state.get("answer") else "simulate",
+        {"clarify": "clarify", "answer": END, "simulate": "run_primary"},
     )
     graph.add_edge("clarify", "interpret")
-    graph.add_edge("run_primary", "run_alternative")
+    graph.add_conditional_edges("run_primary", lambda state: bool(state.get("answer")), {True: END, False: "run_alternative"})
     graph.add_conditional_edges(
         "run_alternative",
         lambda state: bool(state.get("comparison_error") and state.get("report")),
@@ -341,7 +404,13 @@ async def advance(request):
                 "turns": [{"role": "planner", "text": question(request)}],
             }
         elif action == "manual":
-            spec = validate_spec(ScenarioSpec.model_validate(request.get("spec")))
+            raw = ScenarioSpec.model_validate(request.get("spec"))
+            # Unversioned three-field inputs were originally issued for five demonstration blocks.
+            if "catalog" not in request and raw.model_fields_set <= {"segment", "change", "period", "tripCount"}:
+                preset = "block:" + raw.segment
+                if preset in catalog_info()["blockTargets"]:
+                    raw = raw.model_copy(update={"segment": preset})
+            spec = validate_spec(raw)
             alternative = (
                 read_alternative(request, spec)
                 if request.get("alternative") is not None
@@ -390,6 +459,8 @@ def completed(thread_id, state):
     question_text = "\n".join(
         turn["text"] for turn in state.get("turns", []) if turn["role"] == "planner"
     )
+    if state.get("answer"):
+        return {"thread_id": thread_id, "question": question_text, "answer": state["answer"]}
     return {
         "thread_id": thread_id,
         "question": question_text,

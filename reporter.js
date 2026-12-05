@@ -11,47 +11,101 @@ function briefingEvidence(primary, alternative) {
     if (Number(magnitude.replaceAll(",", "")) === 0) return magnitude;
     return (value < 0 ? "−" : "+") + magnitude;
   };
-  const delay = run => (run.after.minutes - run.base.minutes) * 60 / run.trips;
+  const servedMean = (assignment, trips) => {
+    const served = assignment.servedTrips ?? trips;
+    return served > 0 ? assignment.minutes * 60 / served : null;
+  };
+  const delay = run => {
+    const before = servedMean(run.base, run.trips), after = servedMean(run.after, run.trips);
+    return before === null || after === null ? null : after - before;
+  };
+  const vehicleCount = value => value !== 0 && Math.abs(value) < 1
+    ? new Intl.NumberFormat("en", {maximumSignificantDigits: 2}).format(value)
+    : number(value);
+  const volumeDelta = value => value === 0 ? "0" : (value < 0 ? "−" : "+") + vehicleCount(Math.abs(value));
+  const meanChangeText = value => value !== 0 && Math.abs(value) < 0.005
+    ? (value < 0 ? "a decrease below 0.01" : "an increase below 0.01")
+    : delta(value, 2);
+  const selectedIds = run => new Set(run.targetIds ?? [run.spec.segment]);
+  const accessChange = run => (run.after.unservedTrips ?? 0) - (run.base.unservedTrips ?? 0);
+  const accessFinding = (run, label) => {
+    const change = accessChange(run);
+    const count = Math.abs(change) < 0.01 ? "fewer than 0.01" : number(Math.abs(change), 2);
+    return `${label}, ${count} of ${number(run.trips)} requested synthetic trips ${change > 0 ? "lose" : "gain"} a connected route. Average times and network totals cover the trips that can reach their destination in each run.`;
+  };
   const converged = run => Math.max(run.base.gap, run.after.gap) <= GAP;
-  const receiving = run => run.links.filter(link => link.id !== run.spec.segment)
-    .sort((a, b) => b.delta - a.delta);
+  const receiving = run => {
+    const ids = selectedIds(run);
+    return run.links.filter(link => !ids.has(link.id)).sort((a, b) => b.delta - a.delta);
+  };
   const road = link => `${link.name} (segment ${link.id})`;
-  const shift = link => `${road(link)} goes from ${number(link.before)} to ${number(link.after)} vehicles/hour (${delta(link.delta)}).`;
+  const shift = link => `${road(link)} goes from ${vehicleCount(link.before)} to ${vehicleCount(link.after)} vehicles/hour (${volumeDelta(link.delta)}).`;
   const evidence = {};
+  if (Math.abs(accessChange(primary)) > 1e-8) evidence.accessibility = accessFinding(primary, "Under the primary arrangement");
+  if (alternative && Math.abs(accessChange(alternative.run)) > 1e-8) {
+    evidence.alternative_accessibility = accessFinding(alternative.run, "Under the alternative");
+  }
   if (!converged(primary)) {
-    return {solver: "The primary assignment reached its iteration limit. Its figures are provisional, so this brief cannot rank interventions."};
+    evidence.solver = "The primary assignment reached its iteration limit. Its figures are provisional, so this brief cannot rank interventions.";
+    return evidence;
   }
 
-  evidence.travel_time = `Across the modeled area, total travel time goes from ${number(primary.base.minutes / 60, 2)} to ${number(primary.after.minutes / 60, 2)} vehicle-hours. That is ${delta(delay(primary), 2)} seconds per trip on average.`;
-  evidence.target = shift(primary.links.find(link => link.id === primary.spec.segment));
-  const links = receiving(primary);
-  const increases = links.filter(link => link.delta >= 0.5);
-  if (increases.length) {
-    evidence.receiving_road = `The largest increase away from the intervention is on ${road(increases[0])}, from ${number(increases[0].before)} to ${number(increases[0].after)} vehicles/hour (${delta(increases[0].delta)}).`;
-    if (increases[1]) evidence.second_receiving_road = shift(increases[1]);
+  evidence.scope = `The primary run holds ${number(primary.trips)} synthetic car trips fixed for one modeled hour on the Bukit Bintang district routing network. The figures describe modeled traffic under these assumptions.`;
+  const ids = selectedIds(primary);
+  const targets = primary.links.filter(link => ids.has(link.id));
+  const busiest = targets.reduce((peak, link) => !peak || link.before > peak.before ? link : peak, null);
+  const baselineOnly = primary.spec.change === "baseline";
+  if (baselineOnly) {
+    evidence.travel_time = `Total baseline travel time is ${number(primary.base.minutes / 60, 2)} vehicle-hours across the modeled network.`;
+    if (busiest) evidence.target = `The highest baseline flow in the selection is on ${road(busiest)}, carrying ${vehicleCount(busiest.before)} modeled vehicles/hour.`;
+    if (!alternative) return evidence;
   } else {
-    evidence.receiving_road = "No other modeled segment gains 0.5 vehicles/hour or more.";
+    const primaryDelay = delay(primary);
+    const timeFinding = primaryDelay === null ? "Mean completed-trip time is unavailable when no trips complete."
+      : `The change in mean time is ${meanChangeText(primaryDelay)} seconds per completed trip.`;
+    evidence.travel_time = `Across the modeled area, total travel time goes from ${number(primary.base.minutes / 60, 2)} to ${number(primary.after.minutes / 60, 2)} vehicle-hours. ${timeFinding}`;
+    if (busiest) {
+      evidence.target = targets.length === 1 ? shift(busiest)
+        : `The selection covers ${number(targets.length)} segments. Busiest at baseline, ${shift(busiest)}`;
+    }
   }
-  const loss = links.at(-1);
-  if (loss && loss.delta <= -0.5) {
-    evidence.largest_decrease = `The largest decrease away from the intervention is on ${road(loss)}, from ${number(loss.before)} to ${number(loss.after)} vehicles/hour (${delta(loss.delta)}).`;
+  const links = receiving(primary);
+  if (!baselineOnly) {
+    const increases = links.filter(link => link.delta >= 0.5);
+    if (increases.length) {
+      evidence.receiving_road = `The largest increase away from the intervention is on ${road(increases[0])}, from ${vehicleCount(increases[0].before)} to ${vehicleCount(increases[0].after)} vehicles/hour (${volumeDelta(increases[0].delta)}).`;
+      if (increases[1]) evidence.second_receiving_road = shift(increases[1]);
+    } else {
+      evidence.receiving_road = "No other modeled segment gains 0.5 vehicles/hour or more.";
+    }
+    const loss = links.at(-1);
+    if (loss && loss.delta <= -0.5) {
+      evidence.largest_decrease = `The largest decrease away from the intervention is on ${road(loss)}, from ${vehicleCount(loss.before)} to ${vehicleCount(loss.after)} vehicles/hour (${volumeDelta(loss.delta)}).`;
+    }
   }
-  evidence.scope = `The primary run holds ${number(primary.trips)} synthetic car trips fixed for one modeled hour within the Bukit Bintang extract. The figures describe modeled traffic under these assumptions.`;
 
   if (alternative && converged(alternative.run)) {
     const {run, label, earlier} = alternative;
     const alternativeReceiving = receiving(run)[0];
     const primaryPeak = Math.max(0, links[0]?.delta ?? 0);
     const alternativePeak = Math.max(0, alternativeReceiving?.delta ?? 0);
-    evidence.comparison = `${label} changes the extra modeled travel time from ${delta(delay(primary), 2)} to ${delta(delay(run), 2)} seconds per trip, each against its own baseline. The largest hourly increase away from the intervention changes from ${number(primaryPeak)} to ${number(alternativePeak)} vehicles/hour.`;
+    const primaryDelay = delay(primary), alternativeDelay = delay(run);
+    const timeComparison = primaryDelay === null || alternativeDelay === null
+      ? "Average completed-trip time is unavailable in at least one run."
+      : `The change in mean travel time is ${meanChangeText(primaryDelay)} seconds per completed trip for the original and ${meanChangeText(alternativeDelay)} for the alternative, each against its own baseline.`;
+    evidence.comparison = `${label}. ${timeComparison} The largest hourly increase away from the intervention changes from ${vehicleCount(primaryPeak)} to ${vehicleCount(alternativePeak)} vehicles/hour.`;
     if (alternativePeak >= 0.5) {
-      evidence.alternative_receiving_road = `Under the alternative, the largest increase away from the intervention is on ${road(alternativeReceiving)}, from ${number(alternativeReceiving.before)} to ${number(alternativeReceiving.after)} vehicles/hour (${delta(alternativeReceiving.delta)}).`;
+      evidence.alternative_receiving_road = `Under the alternative, the largest increase away from the intervention is on ${road(alternativeReceiving)}, from ${vehicleCount(alternativeReceiving.before)} to ${vehicleCount(alternativeReceiving.after)} vehicles/hour (${volumeDelta(alternativeReceiving.delta)}).`;
     }
     evidence.alternative_scope = earlier
       ? `The earlier-hour run assumes ${number(run.trips)} trips using the same relative origin–destination pattern. Its own ordinary-hour baseline uses that same trip estimate. Treat it as a sensitivity test and check demand for the actual earlier hour before choosing a schedule.`
       : "Both arrangements use the same hour and trip demand. Comparing their traffic effects assumes both are feasible for the planner’s goal.";
-    const delayChange = Math.round((delay(run) - delay(primary)) * 100);
-    const peakChange = Math.round(alternativePeak) - Math.round(primaryPeak);
+    if (evidence.accessibility || evidence.alternative_accessibility || primaryDelay === null || alternativeDelay === null) {
+      evidence.comparison += " These measures cannot rank the arrangements because the sets of completed trips differ or a mean is unavailable.";
+      return evidence;
+    }
+    const delayChange = Math.round(alternativeDelay * 100) - Math.round(primaryDelay * 100);
+    const peakChange = Number(vehicleCount(alternativePeak).replaceAll(",", "")) - Number(vehicleCount(primaryPeak).replaceAll(",", ""));
     if (delayChange <= 0 && peakChange <= 0 && (delayChange < 0 || peakChange < 0)) {
       evidence.recommendation = earlier
         ? "The earlier start is worth checking with an observed demand estimate. It improves at least one traffic measure under the supplied assumptions, with no increase on the other."
@@ -73,6 +127,6 @@ function briefingEvidence(primary, alternative) {
 
 // Mandatory evidence remains visible even if the Reporter omits it or requests unknown IDs.
 function orderedFindings(evidence, selected = []) {
-  const mandatory = ["travel_time", "target", "receiving_road", "comparison", "alternative_receiving_road", "recommendation", "scope", "alternative_scope", "solver"];
+  const mandatory = ["accessibility", "alternative_accessibility", "travel_time", "target", "receiving_road", "comparison", "alternative_receiving_road", "recommendation", "scope", "alternative_scope", "solver"];
   return [...new Set([...selected, ...mandatory])].filter(id => Object.hasOwn(evidence, id));
 }

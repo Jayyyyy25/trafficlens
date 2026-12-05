@@ -5,20 +5,79 @@ const fmt = (n, d = 0) => n.toLocaleString('en-US', {
   maximumFractionDigits: d
 });
 const signed = (n, d = 0) => (n >= 0 ? '+' : '−') + fmt(Math.abs(n), d);
-const SOURCE = 'https://api.openstreetmap.org/api/0.6/map?bbox=101.7060,3.1433,101.7120,3.1494';
-const METHOD = 'https://www.aequilibrae.com/docs/python/v1.5.2/traffic_assignment/traffic_assignment_insights.html';
-for (const [id, items] of [
-    ['segment', SEGMENTS],
-    ['change', CHANGES],
-    ['period', PERIODS]
-  ]) {
+const SOURCE = NETWORK.meta.source;
+const METHOD = MODEL_PARAMETERS.sources.bpr;
+const streetIds = Object.keys(SEGMENTS).filter(id => id.startsWith('street:'))
+  .sort((a,b) => SEGMENTS[a][0].localeCompare(SEGMENTS[b][0]));
+const presets = Object.keys(SEGMENTS).filter(id => id.startsWith('block:'));
+const streetsByName = new Map(streetIds.map(id => [streetKey(SEGMENTS[id][0]), id]));
+const blocksByName = new Map();
+for (const [id, [name]] of Object.entries(SEGMENTS)) {
+  if (id.startsWith('street:')) continue;
+  if (!blocksByName.has(name)) blocksByName.set(name, []);
+  blocksByName.get(name).push(id);
+}
+const linkById = new Map(NETWORK.links.map(link => [link.id, link]));
+const sortedLinks = [...NETWORK.links].sort((a,b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+for (const id of streetIds) $('roadnames').append(new Option(SEGMENTS[id][0]));
+for (const [id, items] of [['change', CHANGES], ['period', PERIODS]]) {
   for (const [key, value] of Object.entries(items)) $(id).add(new Option(Array.isArray(value) ? value[0] : value, key));
 }
-const linkById = new Map(NETWORK.links.map(l => [l.id, l]));
-for (const l of [...NETWORK.links].sort((a, b) => a.name.localeCompare(b.name))) {
-  $('inspect').add(new Option(l.name + ' · ' + l.id, l.id));
+$('change').value = 'closure';
+$('source-demand').textContent = fmt(NETWORK.meta.zoneCount) + ' mapped origins and ' + fmt(NETWORK.meta.destinationCount) + ' destination junctions support the synthetic hourly demand.';
+let retainedScope = null, previousChange = '';
+function currentScope() {
+  return $('segment').value === '@analyzed' ? retainedScope : {segment: $('segment').value};
 }
-const readSpec = () => Object.fromEntries(['segment', 'change', 'period'].map(k => [k, $(k).value]));
+function readSpec() {
+  const spec = {...currentScope(), change: $('change').value, period: $('period').value};
+  if (spec.change === 'speed' || spec.change === 'capacity') spec.value = $('value').valueAsNumber;
+  return spec;
+}
+function addOptions(select, label, ids, title) {
+  if (!ids.length) return;
+  const group = document.createElement('optgroup');
+  group.label = label;
+  for (const id of ids) group.append(new Option(title(id), id));
+  select.append(group);
+}
+function populateScopes(selected = '', analyzed = null, filter = '') {
+  const select = $('segment');
+  select.replaceChildren(new Option('Choose a street or block', ''));
+  retainedScope = null;
+  const name = SEGMENTS[selected]?.[0];
+  const whole = name && streetsByName.get(streetKey(name));
+  const search = streetKey(filter);
+  const matches = id => !search || streetKey(SEGMENTS[id][0]).includes(search) || id.includes(filter);
+  addOptions(select, 'Original example blocks', presets.filter(id => (name ? SEGMENTS[id][0] === name : matches(id))), id => SEGMENTS[id][0] + ' · ' + SEGMENTS[id][1]);
+  addOptions(select, 'Whole mapped streets', name ? (whole ? [whole] : []) : streetIds.filter(matches), id => SEGMENTS[id][0] + ' · whole street');
+  if (!name && /^\d{2}/.test(filter)) {
+    const matching = sortedLinks.filter(link => link.inScope && link.id.startsWith(filter));
+    addOptions(select, 'Matching segment IDs', matching.slice(0,100).map(link => link.id), id => SEGMENTS[id][0] + ' · ' + id);
+  }
+  if (name) addOptions(select, 'Individual segments', (blocksByName.get(name)||[]).filter(id => !id.startsWith('block:')), id => SEGMENTS[id][1] + ' · ' + id);
+  if (analyzed && (analyzed.linkIds?.length || analyzed.segments?.length || analyzed.extent)) {
+    retainedScope = {segment: selected};
+    for (const key of ['segments','linkIds','extent']) if (analyzed[key]) retainedScope[key] = analyzed[key];
+    select.add(new Option('Analyzed extent · ' + (analyzed.extent || 'combined selection'), '@analyzed'), 1);
+    select.value = '@analyzed';
+  } else select.value = selected;
+}
+
+function inspectOptions(term = '', id = '') {
+  const select = $('inspect'), key = streetKey(term);
+  const choices = [];
+  if (id) choices.push(linkById.get(id));
+  for (const link of sortedLinks) {
+    if (choices.length >= 100) break;
+    if (link.id !== id && (!key || streetKey(link.name).includes(key) || link.id.includes(term))) choices.push(link);
+  }
+  select.replaceChildren(new Option('Inspect a mapped segment', ''),
+    ...choices.map(link => new Option(link.name + ' · ' + link.id, link.id)));
+  select.value = id;
+}
+populateScopes();
+inspectOptions();
 let result, sourceQuestion = '',
   conversation = '',
   pendingClarification = null,
@@ -52,7 +111,7 @@ function clearFollowup() {
 
 function setBusy(value) {
   busy = value;
-  for (const id of ['question', 'interpret', 'run', 'segment', 'change', 'period', 'clear', 'suggest', 'revise', 'fresh', 'sample', 'previewHere', 'cancelReply', 'compare', 'alternative', 'earlier-trips', 'report-followup', 'ask-reporter']) $(id).disabled = value;
+  for (const id of ['question', 'interpret', 'run', 'roadsearch', 'value', 'alternative-value', 'segment', 'change', 'period', 'clear', 'suggest', 'revise', 'fresh', 'sample', 'previewHere', 'cancelReply', 'compare', 'alternative', 'earlier-trips', 'report-followup', 'ask-reporter']) $(id).disabled = value;
   document.querySelectorAll('#examples button').forEach(b => b.disabled = value);
   $('composer').setAttribute('aria-busy', String(value));
 }
@@ -60,14 +119,17 @@ function setBusy(value) {
 function sync() {
   const spec = readSpec();
   if (!spec.segment) return;
-  const street = SEGMENTS[spec.segment],
-    target = linkById.get(spec.segment);
+  const ids = selectedLinks(spec);
+  const targets = ids.map(id => linkById.get(id));
   const bus = $('change').querySelector('[value="bus"]');
-  bus.disabled = spec.segment !== '472212637-0';
+  bus.disabled = !busEligible(spec.segment, ids);
   if (bus.disabled && spec.change === 'bus') $('change').value = 'capacity';
-  $('street').textContent = street[0];
-  $('bounds').textContent = street[1];
-  $('scope').textContent = (target.oneway ? 'One-way segment' : 'Both directions') + ' · ' + fmt(target.meters) + ' m';
+  const change = $('change').value;
+  numericControl('value', 'valuewrap', 'valuelabel', change, change !== previousChange);
+  previousChange = change;
+  $('street').textContent = scopeTitle(spec);
+  $('bounds').textContent = spec.extent || SEGMENTS[spec.segment][1];
+  $('scope').textContent = scopeSummary(targets);
   $('demand').textContent = fmt(PERIODS[spec.period][1]) + ' synthetic trips · one modeled hour';
   $('run').textContent = $('change').value === 'closure' ? 'Run closure' : 'Run scenario';
 }
@@ -84,12 +146,36 @@ function updateSurface() {
   drawMap();
 }
 
-function openDraft(id) {
+function scopeTitle(spec) {
+  return [...new Set([spec.segment,...(spec.segments || [])].map(id => SEGMENTS[id][0]))].join(' + ');
+}
+function scopeSummary(links) {
+  const length = links.reduce((sum, l) => sum + l.meters, 0);
+  const direction = links.length === 1 ? (links[0].oneway ? 'One-way segment' : 'Both directions') : fmt(links.length) + ' mapped segments';
+  return direction + ' · ' + (length < 1000 ? fmt(length) + ' m' : fmt(length / 1000, 2) + ' km');
+}
+function numericControl(id, wrap, label, change, reset) {
+  const speed = change === 'speed', numeric = speed || change === 'capacity';
+  $(wrap).hidden = !numeric;
+  const input = $(id);
+  input.required = numeric;
+  if (!numeric) return;
+  $(label).textContent = speed ? 'Speed cap (km/h)' : 'Car capacity reduction (%)';
+  input.min = speed ? 5 : 1; input.max = speed ? 120 : 99;
+  if (reset) input.value = speed ? 20 : 50;
+}
+function actionLabel(spec) {
+  if (spec.change === 'speed') return (spec.value ?? 20) + ' km/h speed cap';
+  if (spec.change === 'capacity') return (spec.value ?? 50) + '% capacity reduction';
+  return CHANGES[spec.change];
+}
+function openDraft(id, analyzed = null) {
   if (busy || !Object.hasOwn(SEGMENTS, id)) return;
-  $('segment').value = id;
+  $('roadsearch').value = SEGMENTS[id][0];
+  populateScopes(id, analyzed);
   sync();
   updateSurface();
-  revealSegment(id);
+  networkMap.fit(selectedLinks(currentScope()));
   $('welcome').hidden = true;
   let notice = $('draftNotice');
   if (!notice) {
@@ -98,7 +184,7 @@ function openDraft(id) {
     notice.className = 'turn event';
     $('messages').append(notice)
   }
-  notice.textContent = 'Selected on map · ' + SEGMENTS[id][0] + '. Review the block, intervention and period.';
+  notice.textContent = 'Selected on map · ' + scopeTitle(currentScope()) + '. Review the extent, intervention and period.';
   $('thread').scrollTop = $('thread').scrollHeight;
   $('feedback').textContent = showingResult ? 'Previous result: ' + SEGMENTS[result.spec.segment][0] + ' · ' + CHANGES[result.spec.change] + '.' : '';
 }
@@ -106,11 +192,27 @@ function openDraft(id) {
 function closeDraft() {
   $('draftNotice')?.remove();
   if (!showingResult && !$('messages').childElementCount) $('welcome').hidden = false;
-  $('segment').value = '';
+  $('roadsearch').value = '';
+  populateScopes();
   $('feedback').textContent = '';
   updateSurface();
 }
-$('segment').onchange = () => $('segment').value ? openDraft($('segment').value) : closeDraft();
+$('roadsearch').oninput = () => {
+  const text = $('roadsearch').value.trim();
+  const exact = Object.hasOwn(SEGMENTS,text) ? text : streetsByName.get(streetKey(text));
+  if (exact) openDraft(exact);
+  else {
+    $('draftNotice')?.remove();
+    populateScopes('', null, text);
+    if (!showingResult && !$('messages').childElementCount) $('welcome').hidden = false;
+    updateSurface();
+  }
+};
+$('segment').onchange = () => {
+  const scope = currentScope();
+  if (scope.segment) openDraft(scope.segment, scope);
+  else closeDraft();
+};
 for (const id of ['change', 'period']) $(id).onchange = () => {
   sync();
   drawMap()
@@ -122,7 +224,8 @@ $('clear').onclick = () => {
 $('revise').onclick = () => {
   $('change').value = result.spec.change;
   $('period').value = result.spec.period;
-  openDraft(result.spec.segment);
+  openDraft(result.spec.segment, result.spec);
+  if (result.spec.value != null) $('value').value = result.spec.value;
   $('change').focus();
 };
 $('fresh').onclick = () => {
@@ -139,7 +242,7 @@ $('fresh').onclick = () => {
   $('change').value = 'closure';
   $('period').value = 'weekend';
   closeDraft();
-  fitMap();
+  networkMap.overview();
   $('question').focus();
 };
 
@@ -159,29 +262,30 @@ const modeReady = location.protocol.startsWith('http') ?
   }).catch(() => {}) :
   Promise.resolve();
 
-function localIntent(text) {
-  const q = text.toLowerCase();
-  const matches = Object.keys(SEGMENTS).filter(k => new RegExp('\\b' + SEGMENTS[k][0].toLowerCase() + '\\b').test(q));
-  const changes = Object.entries({
-    closure: /exclusively for (?:marathon )?runners|no cars|all cars diverted|full closure|\b(clos(e|ure|ing|ed)|pedestrianis\w*|pedestrianiz\w*|shut|shutting)\b/,
-    bus: /bus lane/,
-    capacity: /half|halv\w*|50\s*%/,
-    speed: /20\s*(?:km\/h|kph|kmh)/
-  }).filter(([, r]) => r.test(q));
-  const periods = Object.entries({
-    weekend: /weekend|saturday|sunday/,
-    am: /morning|am peak/,
-    pm: /evening|pm peak/,
-    offpeak: /off.?peak/
-  }).filter(([, r]) => r.test(q));
-  if (matches.length !== 1 || changes.length !== 1 || periods.length !== 1 || /\b(except|don't|not|instead|only eastbound|only westbound|northbound|southbound)\b/.test(q))
-    throw Error(!matches.length ? 'Which listed street should I model?' : !changes.length ? 'How will car access change on that block? For example, no cars or half capacity.' : !periods.length ? 'Which demand period should I use?' : 'Please restate one unambiguous scenario in the planning question.');
-  if (/\b(between|from)\b/.test(q) && !(SEGMENTS[matches[0]][1].toLowerCase().split(" – ").every(name => q.includes(name)))) throw Error('Please confirm the exact street limits using the segment selector.');
-  return {
-    segment: matches[0],
-    change: changes[0][0],
-    period: periods[0][0]
-  };
+let solverWorker = null;
+async function localSimulation(spec) {
+  // Workers require a same-origin URL. Direct file opening uses the identical solver.
+  if (location.protocol === 'file:') return simulate(spec);
+  if (!solverWorker) solverWorker = new Worker('solver-worker.js');
+  return new Promise((resolve,reject) => {
+    solverWorker.onmessage = ({data}) => data.error ? reject(Error(data.error)) : resolve(hydrate(data.result));
+    solverWorker.onerror = () => {
+      solverWorker.terminate();
+      solverWorker = null;
+      reject(Error('The local solver could not finish. Retry the scenario.'));
+    };
+    solverWorker.postMessage(spec);
+  });
+}
+function hydrate(run) {
+  if (!run || run.links) return run;
+  const flows = new Map(run.linkFlows.map(([id, before, after]) => [id, [before,after]]));
+  const links = NETWORK.links.map(link => {
+    const [before, after] = flows.get(link.id) || [0,0];
+    return {...link,before,after,delta:after-before};
+  });
+  const {linkFlows, ...rest} = run;
+  return {...rest, links};
 }
 
 async function requestWorkflow(payload) {
@@ -196,6 +300,8 @@ async function requestWorkflow(payload) {
     error.expired = response.status === 409;
     throw error;
   }
+  if (outcome.result) outcome.result = hydrate(outcome.result);
+  if (outcome.comparison?.run) outcome.comparison.run = hydrate(outcome.comparison.run);
   return outcome;
 }
 
@@ -224,15 +330,8 @@ $('composer').onsubmit = async event => {
         ? {action: 'resume', ...pendingClarification, question: text}
         : {action: 'analyze', question: text});
     } else {
-      try {
-        outcome = {
-          result: simulate(localIntent(q.replace(/^Reviewer:.*$/gm, '')))
-        }
-      } catch (e) {
-        outcome = {
-          clarification: e.message
-        }
-      }
+      outcome = offlinePlan(q, {streetIds});
+      if (outcome.spec) outcome = {result: await localSimulation(outcome.spec)};
     }
     if (outcome.clarification) {
       if (ai) {
@@ -245,11 +344,15 @@ $('composer').onsubmit = async event => {
       $('question').placeholder = 'Reply to the clarification…';
       $('promptLabel').textContent = 'Your clarification';
       $('feedback').textContent = showingResult ? 'The map still shows the previous run.' : 'Awaiting your clarification.';
-    } else {
+    } else if (outcome.answer) {
+      turn('assistant', outcome.answer);
+      clearFollowup();
+      $('feedback').textContent = 'Planning question answered.';
+    } else if (outcome.result) {
       applyResult(outcome.result, outcome.question || q, {workflow: outcome});
       clearFollowup();
       $('feedback').textContent = 'Analysis complete.';
-    }
+    } else throw Error('The server returned an incomplete analysis.');
     $('question').value = '';
   } catch (e) {
     if (e.expired) clearFollowup();
@@ -274,8 +377,8 @@ $('preview').onsubmit = async event => {
   try {
     await modeReady;
     const outcome = ai
-      ? await requestWorkflow({action: 'manual', spec})
-      : {result: simulate(spec)};
+      ? await requestWorkflow({action: 'manual', catalog: 'p120', spec})
+      : {result: await localSimulation(spec)};
     turn('event', 'Selected on map · ' + SEGMENTS[spec.segment][0]);
     applyResult(outcome.result, '', {workflow: outcome});
     clearFollowup();
@@ -287,265 +390,43 @@ $('preview').onsubmit = async event => {
   }
 };
 
-const NS = 'http://www.w3.org/2000/svg';
-
-function shape(tag, attrs, parent, content) {
-  const el = document.createElementNS(NS, tag);
-  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
-  if (content !== undefined) el.textContent = content;
-  parent.append(el);
-  return el;
-}
-const xy = ([lon, lat]) => [390 + (lon - 101.7089) * 111020 * .54, 205 - (lat - 3.1466) * 111195 * .54];
-const points = l => l.points.map(p => xy(p).join(',')).join(' ');
-const svg = $('map'),
-  defs = shape('defs', {}, svg);
-const hatch = shape('pattern', {
-  id: 'closureHatch',
-  width: 4,
-  height: 4,
-  patternUnits: 'userSpaceOnUse',
-  patternTransform: 'rotate(38)'
-}, defs);
-shape('rect', {
-  width: 4,
-  height: 4,
-  fill: '#ede9dd'
-}, hatch);
-shape('rect', {
-  width: 2,
-  height: 4,
-  fill: '#262923'
-}, hatch);
-const land = shape('g', {
-  'aria-hidden': 'true'
-}, svg);
-for (const f of NETWORK.context) {
-  const area = ['building', 'landuse', 'leisure'].includes(f.kind);
-  shape(area ? 'polygon' : 'polyline', {
-    points: points(f),
-    fill: area ? (f.kind === 'leisure' ? '#cfddc0' : f.kind === 'building' ? '#e8e3d8' : '#eae9dd') : 'none',
-    stroke: area ? '#d3cec1' : '#fffdf7',
-    'stroke-width': area ? .6 : 3
-  }, land);
-}
-const roads = shape('g', {}, svg),
-  labels = shape('g', {
-    'pointer-events': 'none'
-  }, svg),
-  hits = shape('g', {}, svg);
-for (const id of Object.keys(SEGMENTS)) {
-  const l = linkById.get(id),
-    a = xy(l.points[0]),
-    b = xy(l.points.at(-1));
-  let angle = Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
-  if (angle > 90) angle -= 180;
-  if (angle < -90) angle += 180;
-  const x = (a[0] + b[0]) / 2,
-    y = (a[1] + b[1]) / 2;
-  shape('text', {
-    transform: 'translate(' + x + ' ' + y + ') rotate(' + angle + ')',
-    y: -4,
-    'text-anchor': 'middle',
-    'font-size': 6.8,
-    'font-weight': 620,
-    fill: '#45473e',
-    stroke: '#faf8ef',
-    'stroke-width': 2.5,
-    'paint-order': 'stroke'
-  }, labels, l.name);
-}
-let center = [390, 205],
-  zoom = 1,
-  drag = null,
-  dragged = false;
-
-function viewport() {
-  const w = svg.clientWidth,
-    h = svg.clientHeight;
-  if (!w || !h) return;
-  const scale = Math.min(w / 345, h / 420) * zoom;
-  svg.setAttribute('viewBox', [center[0] - w / (2 * scale), center[1] - h / (2 * scale), w / scale, h / scale].join(' '));
-}
-
-function fitMap() {
-  zoom = 1;
-  center = [362, 196];
-  viewport()
-}
-
-function focusSegment(id) {
-  const l = linkById.get(id),
-    a = xy(l.points[0]),
-    b = xy(l.points.at(-1));
-  center = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-  viewport();
-}
-
-function revealSegment(id) {
-  const box = svg.viewBox.baseVal;
-  const points = linkById.get(id).points.map(xy);
-  const fits = points.every(([x, y]) => x > box.x + box.width * .12 && x < box.x + box.width * .88 && y > box.y + box.height * .18 && y < box.y + box.height * .78);
-  if (!fits) {
-    const xs = points.map(p => p[0]),
-      ys = points.map(p => p[1]);
-    const ratio = Math.max((Math.max(...xs) - Math.min(...xs)) / (box.width * .72), (Math.max(...ys) - Math.min(...ys)) / (box.height * .56), 1);
-    zoom = Math.max(.45, zoom / ratio);
-    focusSegment(id);
-  }
-}
-new ResizeObserver(viewport).observe(svg);
-
+const networkMap = createNetworkMap(id => {
+  if (busy) return;
+  if (showingResult && !$('segment').value) inspect(id);
+  else openDraft(id);
+});
 function inspect(id) {
   inspected = id;
-  $('inspect').value = id;
+  inspectOptions($('inspectsearch').value, id);
   $('inspectdetail').hidden = !id;
   if (id) {
     const l = result.links.find(row => row.id === id);
     $('inspectname').textContent = l.name + ' · ' + limits(l);
-    $('inspectvalues').textContent = fmt(l.before) + ' baseline → ' + fmt(l.after) + ' with change (' + signed(l.delta) + ' veh/h)';
+    $('inspectvalues').textContent = fmt(l.before,1) + ' baseline → ' + fmt(l.after,1) + ' with change (' + signed(l.delta,1) + ' veh/h)';
     $('previewHere').hidden = !Object.hasOwn(SEGMENTS, id);
+    networkMap.fit([id]);
   }
   drawMap();
 }
-$('inspect').onchange = () => {
-  inspect($('inspect').value);
-  if (inspected) revealSegment(inspected)
-};
+$('inspectsearch').oninput = () => inspect('');
+$('inspect').onchange = () => inspect($('inspect').value);
 $('previewHere').onclick = () => openDraft(inspected);
-
 function drawMap() {
-  roads.replaceChildren();
-  hits.replaceChildren();
-  const draft = $('segment').value,
-    hasResult = showingResult && !draft;
-  const segments = hasResult ? result.links : NETWORK.links;
-  const target = draft || (hasResult ? result.spec.segment : '');
-  const max = hasResult ? Math.max(1, ...segments.map(l => Math.max(l.before, l.after))) : 1;
-  const maxDelta = hasResult ? Math.max(1, ...segments.map(l => Math.abs(l.delta))) : 1;
-  const ordered = hasResult ? [...segments].sort((a, b) => Math.abs(a.delta) - Math.abs(b.delta)) : segments;
-  const isClosure = hasResult && result.spec.change === 'closure';
-
-  function line(l, color, width, dash = '') {
-    return shape('polyline', {
-      points: points(l),
-      fill: 'none',
-      stroke: color,
-      'stroke-width': width,
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      'stroke-dasharray': dash || 'none'
-    }, roads);
-  }
-  for (const l of ordered) {
-    const eligible = Object.hasOwn(SEGMENTS, l.id);
-    let color = eligible ? '#a8a597' : '#cecdc2',
-      width = eligible ? 3.4 : 2.2,
-      dash = '';
-    if (hasResult) {
-      if (layer === 'Impact') {
-        color = Math.abs(l.delta) < .5 ? '#bdbeb3' : l.delta > 0 ? '#c45c17' : '#3773a5';
-        width = 2 + Math.sqrt(Math.abs(l.delta) / maxDelta) * 4;
-        dash = l.delta <= -.5 ? '4 3' : '';
-      } else {
-        const v = layer === 'Baseline' ? l.before : l.after;
-        color = v < .5 ? '#c6c8bd' : '#436d68';
-        width = 2 + Math.sqrt(v / max) * 4;
-      }
-    }
-    line(l, '#fffdf6', width + 1.7);
-    line(l, color, width, dash);
-  }
-  if (target) {
-    const l = linkById.get(target);
-    if (draft || layer !== 'Baseline') {
-      if (draft || isClosure) {
-        line(l, '#faf8ef', 7);
-        line(l, draft ? '#242720' : 'url(#closureHatch)', 5)
-      } else line(l, '#242720', 1.7, '4 2');
-    }
-    for (const point of [l.points[0], l.points.at(-1)]) {
-      const [cx, cy] = xy(point);
-      shape('circle', {
-        cx,
-        cy,
-        r: 2.7,
-        fill: 'white',
-        stroke: '#35392e',
-        'stroke-width': 1.4
-      }, roads);
-    }
-  }
-  if (hasResult && inspected) line(linkById.get(inspected), '#131711', 1.6, '1 2');
-  for (const l of ordered) {
-    if (!hasResult && !Object.hasOwn(SEGMENTS, l.id)) continue;
-    const hit = shape('polyline', {
-      points: points(l),
-      fill: 'none',
-      stroke: 'transparent',
-      'stroke-width': 8,
-      'data-link': l.id,
-      class: 'pick'
-    }, hits);
-    shape('title', {}, hit, hasResult ? l.name + ' · ' + fmt(l.before) + ' → ' + fmt(l.after) + ' veh/h' : l.name);
-  }
-  $('legend').innerHTML = layer === 'Impact' ?
-    '<b>Volume change · veh/h</b><i style="color:#c45c17"></i>Increase <i style="color:#3773a5;border-top-style:dashed"></i>Decrease' :
-    '<b>Modeled volume · veh/h</b>Wider lines carry more traffic';
-  if (hasResult && layer !== 'Baseline') $('legend').append(document.createTextNode(isClosure ? ' · Hatched: closed' : ' · Dashed outline: intervention'));
+  const draft = currentScope(), current = showingResult && !draft.segment ? result : null;
+  const ids = draft.segment ? selectedLinks(draft) : current?.targetIds || [];
+  networkMap.update(current, ids, layer, current ? inspected : '');
+  $('legend').innerHTML = layer === 'Impact'
+    ? '<b>Volume change · veh/h</b><i style="color:#c45c17"></i>Increase <i style="color:#3773a5;border-top-style:dashed"></i>Decrease'
+    : '<b>Modeled volume · veh/h</b>Wider lines carry more traffic';
+  if (current && layer !== 'Baseline') $('legend').append(document.createTextNode(current.spec.change === 'closure' ? ' · Hatched: closed' : ' · Dashed outline: intervention'));
 }
 for (const btn of document.querySelectorAll('[data-layer]')) btn.onclick = () => {
   layer = btn.dataset.layer;
-  updateSurface()
+  updateSurface();
 };
-$('plus').onclick = () => {
-  zoom = Math.min(5, zoom * 1.3);
-  viewport()
-};
-$('minus').onclick = () => {
-  zoom = Math.max(.45, zoom / 1.3);
-  viewport()
-};
-$('reset').onclick = fitMap;
-svg.onpointerdown = e => {
-  if (e.button !== 0) return;
-  drag = {
-    x: e.clientX,
-    y: e.clientY
-  };
-  dragged = false
-};
-svg.onpointermove = e => {
-  if (!drag) return;
-  const dx = e.clientX - drag.x,
-    dy = e.clientY - drag.y;
-  if (!dragged && Math.hypot(dx, dy) < 4) return;
-  dragged = true;
-  svg.setPointerCapture(e.pointerId);
-  const scale = svg.getScreenCTM().a;
-  center = [center[0] - dx / scale, center[1] - dy / scale];
-  drag = {
-    x: e.clientX,
-    y: e.clientY
-  };
-  viewport();
-};
-window.addEventListener('pointerup', () => drag = null);
-svg.onpointercancel = () => {
-  drag = null;
-  dragged = true
-};
-hits.onclick = e => {
-  const id = e.target.closest('[data-link]')?.dataset.link;
-  if (!id || busy || dragged) return;
-  if (showingResult && !$('segment').value) inspect(id);
-  else openDraft(id);
-};
-
-function limits(l) {
-  const cross = n => [...new Set(result.links.filter(o => o.name !== l.name && (o.a === n || o.b === n)).map(o => o.name.replace('Street', 'St')))].join('/');
-  return [cross(l.a) || 'Extract boundary', cross(l.b) || 'Extract boundary'].join(' – ');
-}
+const limits = link => link.limits || ('Junction ' + link.a + ' – ' + link.b);
+const meanSeconds = run => run.servedTrips > 0 ? run.minutes * 60 / run.servedTrips : null;
+const metricText = (n, d) => n == null ? '—' : fmt(n,d);
 
 function render() {
   const {
@@ -554,19 +435,31 @@ function render() {
     after,
     links,
     trips
-  } = result, street = SEGMENTS[spec.segment];
-  const title = street[0] + ' · ' + CHANGES[spec.change].toLowerCase();
+  } = result;
+  const targets = result.targetIds.map(id => linkById.get(id));
+  const baselineOnly = spec.change === 'baseline';
+  const title = scopeTitle(spec) + ' · ' + actionLabel(spec).toLowerCase();
   $('title').textContent = title;
-  $('subtitle').textContent = street[1] + '  /  ' + PERIODS[spec.period][0] + '  /  One modelled hour  /  Synthetic demand';
+  $('subtitle').textContent = (spec.extent || SEGMENTS[spec.segment][1]) + '  /  ' + scopeSummary(targets) + '  /  ' + PERIODS[spec.period][0] + '  /  One modelled hour  /  Synthetic demand';
   const converged = Math.max(base.gap, after.gap) <= GAP;
   $('convergence').textContent = converged ? '● Model converged' : '● Iteration limit reached';
   const metrics = [
-    ['Mean car trip', after.minutes / trips * 60, base.minutes / trips * 60, 'sec', 1],
+    ['Mean completed car trip', meanSeconds(after), meanSeconds(base), 'sec', 1],
     ['Total travel time', after.minutes / 60, base.minutes / 60, 'veh·h', 2],
     ['Distance travelled', after.km, base.km, 'veh·km', 1]
   ];
-  $('metrics').innerHTML = metrics.map(([name, a, b, unit, d]) => '<div><div class="metricname">' + name + '</div><div class="metricval">' + fmt(a, d) + ' <span>' + unit + '</span></div><small>' + signed((a / b - 1) * 100, 1) + '% vs baseline · ' + fmt(b, d) + ' ' + unit + '</small></div>').join('');
-  const ranked = [...links].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).filter(l => Math.abs(l.delta) >= .5).slice(0, 5);
+  $('metrics').innerHTML = metrics.map(([name, a, b, unit, d]) => '<div><div class="metricname">' + name + '</div><div class="metricval">' + metricText(a, d) + ' <span>' + unit + '</span></div><small>' + (a != null && b > 0 ? signed((a / b - 1) * 100, 1) + '% vs baseline · ' : 'Baseline ') + metricText(b, d) + ' ' + unit + '</small></div>').join('');
+  $('table-title').textContent = baselineOnly ? 'Busiest selected segments' : 'Largest traffic shifts';
+  const columns = baselineOnly ? ['Segment','Length','Estimated flow'] : ['Segment','Before','After','Change'];
+  const header = $('rows').closest('table').tHead.rows[0];
+  header.replaceChildren(...columns.map(label => {
+    const cell = document.createElement('th');
+    cell.scope = 'col';
+    cell.textContent = label;
+    return cell;
+  }));
+  const targetSet = new Set(result.targetIds);
+  const ranked = baselineOnly ? links.filter(l => targetSet.has(l.id)).sort((a,b) => b.before-a.before).slice(0,5) : [...links].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)).filter(l => Math.abs(l.delta) >= .5).slice(0, 5);
   $('rows').replaceChildren();
   for (const l of ranked) {
     const row = $('rows').insertRow(),
@@ -577,23 +470,65 @@ function render() {
     button.onclick = () => {
       if ($('segment').value) closeDraft();
       inspect(l.id);
-      focusSegment(l.id);
       $('inspect').focus()
     };
     cell.append(button);
     const sub = document.createElement('small');
     sub.textContent = limits(l);
     cell.append(sub);
+    if (baselineOnly) {
+      row.insertCell().textContent = fmt(l.meters) + ' m';
+      row.insertCell().textContent = fmt(l.before);
+      continue;
+    }
     for (const value of [l.before, l.after]) row.insertCell().textContent = fmt(value);
     const d = row.insertCell();
     d.textContent = signed(l.delta);
     d.className = l.delta > 0 ? 'gain' : 'loss';
   }
-  if (!ranked.length) $('rows').insertRow().insertCell().textContent = 'All segment changes are below 0.5 veh/h.';
-  const target = links.find(l => l.id === spec.segment);
-  const audit = ['Target OSM way ' + target.way + ' / segment ' + target.id, 'Direction: ' + (target.oneway ? 'one-way' : 'both directions'), 'Edit: ' + CHANGES[spec.change] + ' on ' + fmt(target.meters, 1) + ' m', 'Lane input: ' + (target.taggedLanes ? target.taggedLanes + ' tagged lanes' : '1 assumed lane per direction'), 'Demand: ' + fmt(trips) + ' trips across 12 synthetic zones', 'Gravity weights: exp(−0.35 × free-flow minutes)', 'Capacity: 500 veh/h/lane local; 850 secondary', 'Free-flow speed: 30 km/h local; 45 secondary', 'Congestion: BPR α=0.15, β=4', 'Solver: Frank–Wolfe, target gap ' + GAP + ', cap ' + LIMIT, 'Baseline: ' + base.iter + ' iterations, gap ' + base.gap.toExponential(3), 'Scenario: ' + after.iter + ' iterations, gap ' + after.gap.toExponential(3), 'Convergence measures numerical fit, not forecast accuracy.'].join('\n');
+  if (!ranked.length) {
+    const cell = $('rows').insertRow().insertCell();
+    cell.colSpan = columns.length;
+    cell.textContent = 'All segment changes are below 0.5 veh/h.';
+  }
+  const {meta} = NETWORK;
+  const describeRun = run => fmt(run.servedTrips,2) + ' served · ' + fmt(run.unservedTrips,2) + ' without a route · ' + run.iter + ' iterations · gap ' + run.gap.toExponential(3);
+  const laneTags = targets.filter(l => l.taggedLanes || l.taggedForwardLanes || l.taggedBackwardLanes);
+  const speedTags = targets.filter(l => l.taggedSpeed || l.taggedForwardSpeed || l.taggedBackwardSpeed);
+  const auditLines = [
+    'Study area · ' + meta.region + ' · ' + fmt(meta.districtLinks) + ' in-district segments',
+    'Routing network · ' + fmt(links.length) + ' segments including the surrounding buffer',
+    'Edit · ' + actionLabel(spec) + ' · ' + scopeTitle(spec),
+    'Extent · ' + (spec.extent || SEGMENTS[spec.segment][1]) + ' · ' + scopeSummary(targets),
+    'Target segments · ' + result.targetIds.join(', '),
+    'Target OSM ways · ' + [...new Set(targets.map(l => l.way))].join(', '),
+    'Direction · ' + fmt(targets.filter(l => l.oneway).length) + ' of ' + fmt(targets.length) + ' segments are one-way',
+    'Lane input · ' + fmt(laneTags.length) + ' selected segments with mapped lane counts',
+    'Speed input · ' + fmt(speedTags.length) + ' selected segments with mapped speed limits',
+    'Demand · ' + fmt(trips) + ' synthetic trips from ' + fmt(meta.zoneCount) + ' origins to ' + fmt(meta.destinationCount) + ' possible destination junctions',
+    'Gravity weights · exp(−0.35 × free-flow minutes)',
+    'Congestion · BPR α=' + MODEL_PARAMETERS.bpr.alpha + ', β=' + MODEL_PARAMETERS.bpr.beta,
+    'Solver · Frank–Wolfe, target gap ' + GAP + ', cap ' + LIMIT,
+    'Baseline · ' + describeRun(base),
+    'Scenario · ' + describeRun(after),
+    'Time and distance cover served trips. Convergence measures numerical fit.'
+  ];
+  for (const [key,label,unit] of [['speed','Free-flow speed','km/h'],['capacity','Directional capacity','veh/h']]) {
+    const before = [], scenario = [];
+    for (const link of targets) for (const direction of link.oneway ? ['forward'] : ['forward','backward']) {
+      before.push(linkParameters(link,direction)[key]);
+      scenario.push(linkParameters(link,direction,spec.change,spec.value)[key]);
+    }
+    const range = values => {
+      const min = Math.min(...values), max = Math.max(...values);
+      return min === max ? fmt(min,1) : fmt(min,1) + '–' + fmt(max,1);
+    };
+    auditLines.push(label + ' · baseline ' + range(before) + ' → scenario ' + (spec.change === 'closure' && key === 'speed' ? 'closed' : range(scenario) + ' ' + unit));
+  }
+  if (targets.length === 1 && targets[0].taggedLanes) auditLines.push('OSM lanes · ' + targets[0].taggedLanes + ' tagged lanes');
+  const audit = auditLines.join('\n');
   $('audit').textContent = audit;
-  report = ['# TrafficLens | ' + title, sourceQuestion ? 'Planning question: ' + sourceQuestion : 'Configured scenario', $('subtitle').textContent, '## Results', ...metrics.map(([n, a, b, u, d]) => n + ': ' + fmt(b, d) + ' → ' + fmt(a, d) + ' ' + u), '## Largest traffic shifts', ...ranked.map(l => l.name + ' (' + limits(l) + '): ' + fmt(l.before) + ' → ' + fmt(l.after) + ' veh/h'), '## Model and provenance', audit, 'External: © OpenStreetMap contributors (ODbL). Historical geometry, road names, directions, classes and available lane tags. Bukit Bintang, Kuala Lumpur, Malaysia. Latest extract edit December 2026.', SOURCE, 'https://www.openstreetmap.org/copyright', 'Synthetic: all demand, zones, weights, period totals, default lanes, speeds and capacity assumptions. No observed counts or calibration.', 'Computed: all before/after flow, time and distance metrics.', 'Method reference: ' + METHOD].join('\n\n');
+  report = ['# TrafficLens | ' + title, sourceQuestion ? 'Planning question: ' + sourceQuestion : 'Configured scenario', $('subtitle').textContent, '## Results', ...metrics.map(([n, a, b, u, d]) => n + ': ' + metricText(b, d) + ' → ' + metricText(a, d) + ' ' + u), '## ' + $('table-title').textContent, ...ranked.map(l => l.name + ' (' + limits(l) + '): ' + fmt(l.before) + ' → ' + fmt(l.after) + ' veh/h'), '## Model and provenance', audit, 'Mapped inputs: © OpenStreetMap contributors (ODbL). Road geometry, junction locations, directions, classes and available lane and speed tags. Latest road edit ' + meta.latestEdit.slice(0,10) + '.', SOURCE, 'Study boundary: DOSM P.120 Bukit Bintang. ' + meta.boundarySource, 'Synthetic inputs: hourly trip totals, origin sampling, demand weights, default lane counts, speeds and capacities. No observed traffic counts or calibration.', 'Computed: all before/after flow, time and distance metrics.', 'Method reference: ' + METHOD].join('\n\n');
 }
 
 function showBriefing(briefing) {
@@ -621,19 +556,23 @@ function fullReport() {
 
 function resetComparison() {
   const options = Object.entries(CHANGES).filter(([change]) =>
-    change !== result.spec.change && (change !== 'bus' || result.spec.segment === '472212637-0')
+    change !== 'baseline' && (change !== result.spec.change || ['speed','capacity'].includes(change)) &&
+    (change !== 'bus' || busEligible(result.spec.segment, result.targetIds))
   );
   $('alternative').replaceChildren(
     new Option('Start one hour earlier', 'earlier'),
     ...options.map(([id, label]) => new Option(label, id))
   );
+  $('alternative-value-wrap').hidden = true;
   $('earlier-input').hidden = false;
   $('earlier-trips').value = '';
   $('compare-controls').open = false;
 }
 
 $('alternative').onchange = () => {
-  $('earlier-input').hidden = $('alternative').value !== 'earlier';
+  const change = $('alternative').value;
+  $('earlier-input').hidden = change !== 'earlier';
+  numericControl('alternative-value','alternative-value-wrap','alternative-value-label',change,true);
 };
 
 $('compare').onclick = async () => {
@@ -641,6 +580,15 @@ $('compare').onclick = async () => {
   const change = $('alternative').value;
   const earlier = change === 'earlier';
   const alternative = {change};
+  if (['speed','capacity'].includes(change)) {
+    const input = $('alternative-value');
+    if (!input.reportValidity()) return;
+    alternative.value = input.valueAsNumber;
+    if (change === result.spec.change && alternative.value === (result.spec.value ?? (change === 'speed' ? 20 : 50))) {
+      $('report-status').textContent = 'Choose a different value to compare this intervention.';
+      return;
+    }
+  }
   if (earlier) {
     const input = $('earlier-trips');
     if (!input.value || !input.checkValidity() || !Number.isSafeInteger(input.valueAsNumber)) {
@@ -659,18 +607,19 @@ $('compare').onclick = async () => {
     if (ai) {
       const outcome = await requestWorkflow(resultThread
         ? {action: 'compare', thread_id: resultThread, alternative}
-        : {action: 'manual', spec: result.spec, alternative});
+        : {action: 'manual', catalog: 'p120', spec: result.spec, alternative});
       resultThread = outcome.thread_id;
       $('report-question').hidden = false;
       showBriefing(outcome.report);
       if (outcome.comparison_error) $('report-status').textContent = outcome.comparison_error;
     } else {
+      const {value: primaryValue,...scope} = result.spec;
       const spec = earlier
         ? {...result.spec, tripCount: alternative.trip_count}
-        : {...result.spec, change};
+        : {...scope, ...alternative};
       const evidence = briefingEvidence(result, {
-        run: simulate(spec), earlier,
-        label: earlier ? 'One hour earlier under the supplied demand estimate' : CHANGES[change]
+        run: await localSimulation(spec), earlier,
+        label: earlier ? 'One hour earlier under the supplied demand estimate' : actionLabel(spec)
       });
       showBriefing({evidence});
     }
@@ -721,13 +670,25 @@ function applyResult(next, question, {
     previous.textContent = $('title').textContent + ' · ' + PERIODS[result.spec.period][0] + ' · ' + fmt(result.trips) + ' synthetic trips.';
     card.before(previous);
   }
-  result = next;
+  result = hydrate(next);
+  result.targetIds ||= selectedLinks(result.spec);
+  const stages = workflow?.stages || workflow?.trace || [];
+  $('workflow-stages').replaceChildren(...stages.map(stage => {
+    const item = document.createElement('li');
+    item.textContent = typeof stage === 'string' ? stage : [stage.name, stage.detail].filter(Boolean).join(' · ');
+    return item;
+  }));
+  $('workflow-record').hidden = !stages.length;
   resultThread = workflow?.thread_id || null;
   sourceQuestion = question;
   showingResult = true;
   inspected = '';
-  layer = 'Impact';
-  $('segment').value = '';
+  layer = result.spec.change === 'baseline' ? 'Baseline' : 'Impact';
+  for (const button of document.querySelectorAll('[data-layer]')) button.disabled = result.spec.change === 'baseline' && button.dataset.layer !== 'Baseline';
+  $('roadsearch').value = '';
+  $('inspectsearch').value = '';
+  populateScopes();
+  inspectOptions();
   $('inspect').value = '';
   $('change').value = result.spec.change;
   $('period').value = result.spec.period;
@@ -740,16 +701,25 @@ function applyResult(next, question, {
   $('report-question').hidden = !resultThread;
   showBriefing(workflow?.report || {evidence: briefingEvidence(result)});
   updateSurface();
-  revealSegment(next.spec.segment);
+  networkMap.fit(result.targetIds);
   const thread = $('thread');
   thread.scrollTop += card.getBoundingClientRect().top - thread.getBoundingClientRect().top - 20;
 }
-$('sample').onclick = () => {
+$('sample').onclick = async () => {
+  if (busy) return;
   clearFollowup();
-  applyResult(sampleResult, '', {
-    sample: true
-  });
-  $('question').focus()
+  setBusy(true);
+  $('feedback').textContent = 'Computing the sample scenario…';
+  try {
+    sampleResult ||= await localSimulation({segment:'block:182295691-0',change:'closure',period:'weekend'});
+    applyResult(sampleResult, '', {sample:true});
+    $('feedback').textContent = 'Sample scenario complete.';
+  } catch (error) {
+    $('feedback').textContent = error.message;
+  } finally {
+    setBusy(false);
+    $('question').focus();
+  }
 };
 $('copy').onclick = async () => {
   try {
@@ -765,17 +735,10 @@ $('export').onclick = () => {
   }));
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'TrafficLens-' + result.spec.segment + '-' + result.spec.change + '-' + result.spec.period + '.md';
+  a.download = ('TrafficLens-' + result.spec.segment + '-' + result.spec.change + '-' + result.spec.period).replace(/[^\w.-]+/g,'-') + '.md';
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 };
-fitMap();
-sampleResult = simulate({
-  segment: Object.keys(SEGMENTS)[0],
-  change: 'closure',
-  period: 'weekend'
-});
-result = sampleResult;
 updateSurface();
 
 
@@ -797,6 +760,17 @@ for (const [question, expected] of [
   $('examples').append(line);
 }
 
+const districtPractice = document.createElement('details');
+const practiceTitle = document.createElement('summary');
+practiceTitle.textContent = 'District planning examples';
+const practiceCases = document.createElement('div');
+renderExamples(practiceCases, question => {
+  $('examplesDialog').close();
+  useExample(question);
+});
+districtPractice.append(practiceTitle, practiceCases);
+$('examples').append(districtPractice);
+
 $('cancelReply').onclick = () => {
   clearFollowup();
   $('question').value = '';
@@ -816,10 +790,11 @@ for (const button of document.querySelectorAll('[data-topic]')) {
     let answer;
     switch (button.dataset.topic) {
       case 'demand':
-        answer = fmt(trips) + ' synthetic car trips across 12 zones for ' + PERIODS[spec.period][0].toLowerCase() + '. Both runs assign the same trips in one modeled hour.';
+        answer = fmt(trips) + ' requested synthetic car trips from ' + fmt(NETWORK.meta.zoneCount) + ' origins for ' + PERIODS[spec.period][0].toLowerCase() + '. The baseline serves ' + fmt(base.servedTrips,2) + ' trips and the scenario serves ' + fmt(after.servedTrips,2) + '.';
         break;
       case 'time':
-        answer = 'Total modeled travel time changes from ' + fmt(base.minutes / 60, 2) + ' to ' + fmt(after.minutes / 60, 2) + ' vehicle-hours. The average car trip changes by ' + signed((after.minutes - base.minutes) * 60 / trips, 2) + ' seconds.';
+        answer = 'Total modeled travel time changes from ' + fmt(base.minutes / 60, 2) + ' to ' + fmt(after.minutes / 60, 2) + ' vehicle-hours across served trips.';
+        if (meanSeconds(base) != null && meanSeconds(after) != null) answer += ' The average completed trip changes by ' + signed(meanSeconds(after) - meanSeconds(base),2) + ' seconds.';
         break;
       case 'shift': {
         const top = links.reduce((best, l) => l.delta > best.delta ? l : best);

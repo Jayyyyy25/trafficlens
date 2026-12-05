@@ -23,7 +23,7 @@
       <section id="results" aria-label="Scenario result" hidden>
         <p id="samplelabel" class="note" hidden>Sample scenario</p>
         <h2 id="title"></h2><p id="subtitle" class="note"></p>
-        <h3>Largest traffic shifts</h3>
+        <h3 id="table-title">Largest traffic shifts</h3>
         <p class="note">Both directions combined per segment · vehicles per hour</p>
         <div class="tablewrap"><table><thead><tr><th>Segment</th><th>Before</th><th>After</th><th>Change</th></tr></thead><tbody id="rows"></tbody></table></div>
         <section class="briefing" aria-label="Impact briefing">
@@ -35,6 +35,7 @@
             <summary>Compare a feasible alternative</summary>
             <label for="alternative">Arrangement to test</label>
             <select id="alternative"></select>
+            <label id="alternative-value-wrap" class="numeric" hidden><span id="alternative-value-label"></span><input id="alternative-value" type="number" step="any" required></label>
             <div id="earlier-input" hidden>
               <label for="earlier-trips">Estimated car trips one hour earlier</label>
               <input id="earlier-trips" type="number" min="1" step="1" inputmode="numeric">
@@ -57,26 +58,31 @@
     </div>
   </section>
   <section class="map-pane" aria-label="Bukit Bintang scenario map">
-    <svg id="map" viewBox="0 0 780 410" aria-label="Street network" role="img"></svg>
-    <div class="map-search"><label class="sr" for="segment">Find a street</label><select id="segment"><option value="">Find a street</option></select></div>
+    <canvas id="map" aria-label="Street network. Use the street selector to choose a road or block with the keyboard." role="img"></canvas>
+    <div class="map-search">
+      <label class="sr" for="roadsearch">Search district streets or segment IDs</label>
+      <input type="search" id="roadsearch" list="roadnames" placeholder="Find a street or segment…" autocomplete="off"><datalist id="roadnames"></datalist>
+      <label class="sr" for="segment">Choose a street or block</label><select id="segment"></select>
+    </div>
     <div class="zoom"><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="reset" aria-label="Fit study area">⌖</button></div>
     <form id="preview" class="float-card" hidden>
       <h2 id="street"></h2><p id="bounds"></p><p id="scope" class="note"></p>
       <div class="fields"><label>Intervention<select id="change"></select></label><label>Demand period<select id="period"></select></label></div>
+      <label id="valuewrap" class="numeric" hidden><span id="valuelabel"></span><input id="value" type="number" step="any" required></label>
       <p id="demand" class="note"></p>
       <div class="actions"><button class="primary" id="run" type="submit">Run scenario</button><button id="clear" type="button">Clear selection</button></div>
     </form>
-    <div id="inspector" class="inspector" hidden><label class="sr" for="inspect">Inspect a mapped segment</label><select id="inspect"><option value="">Inspect a mapped segment</option></select>
+    <div id="inspector" class="inspector" hidden><label class="sr" for="inspectsearch">Search links to inspect</label><input type="search" id="inspectsearch" placeholder="Find a segment to inspect…" autocomplete="off"><label class="sr" for="inspect">Inspect a mapped segment</label><select id="inspect"><option value="">Inspect a mapped segment</option></select>
       <div id="inspectdetail" hidden><strong id="inspectname"></strong><p id="inspectvalues"></p><button id="previewHere">Preview change here</button></div>
     </div>
-    <div class="map-bottom"><div id="hint">Click a listed block to preview a change</div>
+    <div class="map-bottom"><div id="hint">Select a road on the map or search the district</div>
       <div id="layerbar" hidden><div class="switch" aria-label="Map view"><button data-layer="Baseline">Baseline</button><button data-layer="Scenario">With change</button><button data-layer="Impact" aria-pressed="true">Change</button></div><div id="legend"></div></div>
     </div>
     <a class="attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
   </section>
 </main>
 <dialog id="detailsDialog" aria-labelledby="detailsTitle"><div class="dialog-head"><h2 id="detailsTitle">Run details</h2><button class="dismiss" aria-label="Close details">×</button></div>
-  <p id="convergence"></p><div id="metrics"></div><h3>Model and scenario record</h3><pre id="audit"></pre>
+  <p id="convergence"></p><div id="metrics"></div><h3>Model and scenario record</h3><pre id="audit"></pre><section id="workflow-record" hidden><h3>Analysis workflow</h3><ol id="workflow-stages"></ol></section>
 </dialog>
 <dialog id="topicsDialog" aria-labelledby="topicsTitle"><div class="dialog-head"><h2 id="topicsTitle">Ask about this result</h2><button class="dismiss" aria-label="Close questions">×</button></div>
   <div class="topics"><button data-topic="demand">What demand was modeled?</button><button data-topic="time">How did travel time change?</button><button data-topic="shift">Which segment gained the most traffic?</button></div>
@@ -87,10 +93,10 @@
 </dialog>
 <dialog id="examplesDialog" aria-labelledby="examplesTitle"><div class="dialog-head"><h2 id="examplesTitle">Try a planning question</h2><button class="dismiss" aria-label="Close examples">×</button></div><div id="examples"></div></dialog>
 <dialog id="sourcesDialog" aria-labelledby="sourcesTitle"><div class="dialog-head"><h2 id="sourcesTitle">Data sources</h2><button class="dismiss" aria-label="Close sources">×</button></div>
-<h3>Street network</h3><p>Historical Bukit Bintang geometry, road classes, directions and available lane tags come from OpenStreetMap. The latest edit in the extract is December 2026.</p>
-<p><a href="https://www.openstreetmap.org/#map=17/3.1466/101.7089">District on OpenStreetMap</a> · <a href="https://www.openstreetmap.org/copyright">Attribution and license</a></p>
-<h3>Synthetic demand</h3><p>Twelve junctions represent travel zones. Trip totals, travel patterns, speeds, missing lane counts and capacities are demonstration assumptions.</p>
+<h3>Street network</h3><p>OpenStreetMap supplies the road geometry, direction, class, and available lane and speed tags. The DOSM P.120 Bukit Bintang boundary defines where changes can be selected. Roads in the surrounding buffer can carry diversions.</p>
+<p><a href="https://www.openstreetmap.org/#map=17/3.1466/101.7089">District on OpenStreetMap</a> · <a href="https://github.com/dosm-malaysia/data-open/blob/main/datasets/geodata/electoral_0_parlimen.geojson">DOSM boundary</a> · <a href="https://www.openstreetmap.org/copyright">Attribution and license</a></p>
+<h3>Synthetic demand</h3><p><span id="source-demand"></span> Trip totals, travel patterns, capacities and missing lane or speed values are modeling assumptions.</p>
 <h3>Computed impacts</h3><p>Frank–Wolfe assignment estimates car flows, travel time and distance for one modeled hour. The model uses fixed demand and has no observed traffic counts or live feed.</p>
 <a href="https://www.aequilibrae.com/docs/python/v1.5.2/traffic_assignment/traffic_assignment_insights.html">Assignment method reference</a></dialog>
-<script src="network.js"></script><script src="model.js"></script><script src="reporter.js"></script><script src="app.js"></script>
+<script src="network.js"></script><script src="model-parameters.js"></script><script src="model.js"></script><script src="reporter.js"></script><script src="map-context.js"></script><script src="map.js"></script><script src="planning.js"></script><script src="examples.js"></script><script src="app.js"></script>
 </body></html>

@@ -122,3 +122,17 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 ui-monospace,monos
 }
 
 .topics{display:grid;gap:8px}.topics button{text-align:left;padding:11px 13px}
+
+.map-search{display:grid;gap:3px}
+.map-search input,.inspector input,.numeric input{width:100%;min-width:0;background:white;border:1px solid var(--line);border-radius:9px;padding:8px 10px;font:inherit;font-size:14px}
+.map-search input{box-shadow:var(--shadow)}
+.inspector{top:110px}
+.inspector input{border:0;border-bottom:1px solid var(--line);border-radius:13px 13px 0 0}
+.numeric{font-size:13px;color:var(--muted)}
+.numeric input{display:block;margin-top:3px;color:var(--ink)}
+.float-card{max-height:calc(100% - 126px);overflow:auto}
+#examples details>summary{cursor:pointer;margin:16px 0 8px;font-weight:600}
+#examples .practicecase{padding:12px 0;border-top:1px solid var(--line)}
+#examples .practicecase h3{margin:0 0 6px}
+#examples .practicecase p{margin:5px 0}
+table th:not(:first-child),table td:not(:first-child){white-space:nowrap}
