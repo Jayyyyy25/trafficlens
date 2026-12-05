@@ -2,7 +2,27 @@
 
 TrafficLens lets a council planner ask what happens when a street closes, confirm the affected block on a map, and see where the model sends traffic. The MVP covers one closure to car traffic in one district and returns a map and a short briefing.
 
-Start with the Jalan Mesui demo in Bukit Bintang, Kuala Lumpur. It uses an OpenStreetMap network and a fixed synthetic Saturday demand profile. Its results show modeled rerouting under those assumptions. The Space's data plan reports a verified detour for 80 synthetic vehicles. This checkout contains developer documentation. Bring in or reproduce the demo artifacts before running the smoke test.
+## Run locally
+
+From this directory, use Python 3.12:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pytest -q
+.venv/bin/python tools/check_demo.py
+.venv/bin/streamlit run app.py --server.address 127.0.0.1
+```
+
+Choose Jalan Mesui on the map or in **Find a street**, review the block and press **Run closure**. Inspect a directed link for before/after counts. Result topic buttons, revision, routing and map assets work locally. After a key is configured in the launching process via `OPENAI_API_KEY`, text requests use OpenAI structured parsing. Override the model with `TRAFFICLENS_INTENT_MODEL`. Without a key or when parsing fails, use the street picker and saved-result topics.
+
+## Included demonstration
+
+The included four-street network has 110 directed links. The rebuilt snapshot and synthetic profile have distinct version IDs from the original design fixture. The synthetic profile assigns 80 cars from OSM node 1657066287 to 1657066288 during Saturday 09:00–10:00 Kuala Lumpur time. A full closure of the one-way Jalan Mesui block excludes six directed links. The ordered detour is Jalan Nagasari → Jalan Berangan → Lorong Ceylon. All 80 synthetic trips have a route in both runs. A second selectable closure is available on Jalan Nagasari.
+
+Road geometry comes from [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) under ODbL. The [district extract](https://api.openstreetmap.org/api/0.6/map?bbox=101.705,3.143,101.713,3.149) supplies the four named streets. `tools/import_osm.py` converts a saved XML extract to the network and fingerprints it. A different extract requires revalidating the closure IDs, trip endpoints and expected route before changing the demo snapshot. Speeds (25 km/h) and demand are assumptions. Unreachable trips count as unserved inside the study network.
+
+The implementation lives in `app.py` and `trafficlens/`; `data/` contains its versioned inputs. The sections below and the documents in `docs/` describe the original design and target interfaces. The implementation combines data, scenario construction, assignment and reporting in `trafficlens/model.py` and uses a bundled interactive map.
 
 ## Architecture
 

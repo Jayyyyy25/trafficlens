@@ -1,0 +1,31 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Bukit Bintang road map</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#263d39;font:14px system-ui}main{position:relative;background:#f1f2e9;border:1px solid #ccd4c9;border-radius:14px;overflow:hidden}svg{display:block;width:100%;height:420px;touch-action:none}nav{position:absolute;right:12px;top:12px}button{border:1px solid #b6c5bb;background:white;color:#223d38;border-radius:5px;padding:5px 10px;font-size:16px;cursor:pointer}text{pointer-events:none;paint-order:stroke;stroke:#f1f2e9;stroke-width:4px;fill:#435b52;font:bold 11px system-ui}footer{position:absolute;bottom:6px;right:10px;background:#ffffffdd;padding:3px 6px;font-size:11px}a{color:inherit}line[data-hit]{cursor:pointer}
+</style><main><svg viewBox="0 0 750 450" aria-label="Directed road network"></svg><nav><button aria-label="Zoom in" id="plus">+</button><button aria-label="Zoom out" id="minus">−</button><button id="fit">Fit</button></nav><footer>© <a target="_blank" href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></footer></main>
+<script>
+const svg=document.querySelector("svg"), ns=svg.namespaceURI;
+const send=(type,fields={})=>parent.postMessage({isStreamlitMessage:true,type:"streamlit:"+type,...fields},"*");
+let zoom=1, dx=0,dy=0,drag=null,moved=false,args;
+function view(){svg.setAttribute("viewBox", [375-375/zoom+dx,225-225/zoom+dy,750/zoom,450/zoom].join(" "))}
+plus.onclick=()=>{zoom=Math.min(5,zoom*1.4);view()};minus.onclick=()=>{zoom=Math.max(0.7,zoom/1.4);view()};fit.onclick=()=>{zoom=1;dx=dy=0;view()};
+svg.onpointerdown=e=>{drag=[e.clientX,e.clientY];moved=false};
+window.onpointerup=()=>drag=null;
+svg.onpointermove=e=>{if(!drag)return;let x=e.clientX-drag[0],y=e.clientY-drag[1];if(!moved&&Math.abs(x)+Math.abs(y)<4)return;moved=true;let factor=1/svg.getScreenCTM().a;dx-=x*factor;dy-=y*factor;drag=[e.clientX,e.clientY];view()};
+function add(tag,attrs){let el=document.createElementNS(ns,tag);for(let [k,v] of Object.entries(attrs))el.setAttribute(k,v);svg.append(el);return el}
+function draw(a){
+ svg.replaceChildren();let pts=a.edges.flatMap(e=>e.xy), xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);
+ let left=Math.min(...xs),right=Math.max(...xs),top=Math.max(...ys),bottom=Math.min(...ys);
+ let scale=Math.min(660/(right-left),372/(top-bottom));
+ let point=p=>[375+(p[0]-(right+left)/2)*scale,225+((top+bottom)/2-p[1])*scale];
+ let coords=e=>{let [[x1,y1],[x2,y2]]=e.xy.map(point);return {x1,x2,y1,y2}};
+ let order=e=>e.closed?4:e.change?3:e.pick?2:1,edges=a.edges.slice().sort((e,f)=>order(e)-order(f));
+ for(const e of edges){
+ let color=e.closed?"#243934":e.change>0?"#bb510d":e.change<0?"#28659a":e.pick?"#538773":"#bcc8bb";
+ add("line",{...coords(e),stroke:color,"stroke-width":order(e)>2?6:e.pick?5:3,"stroke-linecap":"round","stroke-dasharray":e.closed?"6 3":e.change<0?"3 3":"none"});
+ }
+ for(let street of new Set(edges.map(e=>e.street))){let subset=edges.filter(e=>e.street===street), edge=subset[Math.floor(subset.length/2)], [x,y]=point(edge.xy[0]);add("text",{x:x+4,y:y-7}).textContent=street}
+ for(let [p,label] of a.markers){let [cx,cy]=point(p);add("circle",{cx,cy,r:5,fill:"white",stroke:"#243934","stroke-width":2});add("text",{x:cx+8,y:cy+14}).textContent=label}
+ for(const e of edges){if(!a.complete&&!e.pick)continue;let el=add("line",{...coords(e),stroke:"transparent","stroke-width":12,"data-hit":1});el.onclick=()=>{if(!moved)send("setComponentValue",{value:{id:e.id,nonce:Date.now(),version:a.version},dataType:"json"})};let title=document.createElementNS(ns,"title");title.textContent=e.street;el.append(title)}
+}
+onmessage=e=>{if(e.source!==parent||e.data.type!=="streamlit:render")return;args=e.data.args;draw(args);send("setFrameHeight",{height:424})};send("componentReady",{apiVersion:1});
+</script></html>
