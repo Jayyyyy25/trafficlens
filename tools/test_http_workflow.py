@@ -20,6 +20,11 @@ async def model_reply(schema, instructions, data):
             headline="Traffic changes on the selected street",
             findings=[workflow.Finding(evidence_id="target", explanation="Check the selected street.")],
         )
+    if schema is workflow.DataDecision:
+        return schema(decision="use_evidence", question="")
+    if schema is workflow.ScenarioParameters:
+        intent = data["intent"]
+        return schema(change=intent["change"], period=intent["period"], value=intent["value"])
     assert schema is workflow.Proposal
     conversation = " ".join(turn["text"] for turn in data["conversation"]).lower()
     place = "Pavilion Kuala Lumpur" if "pavilion" in conversation else ""

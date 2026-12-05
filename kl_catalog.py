@@ -8,6 +8,10 @@ from pathlib import Path
 from district_catalog import Proposal, normalize
 
 PATH = Path(__file__).resolve().parent / "data/kuala-lumpur.json"
+SOURCE = {
+    "source": "https://download.geofabrik.de/asia/malaysia-singapore-brunei/",
+    "boundarySource": "https://www.openstreetmap.org/relation/2939672",
+}
 SEGMENT_ID = re.compile(r"\bkl:\d+-\d+-\d+\b", re.I)
 NODE_ID = re.compile(r"\b(?:OSM\s+)?node\s+(\d+)\b", re.I)
 
@@ -18,7 +22,9 @@ def load_city_catalog():
         raise ValueError("Import the Kuala Lumpur road network with tools/prepare_kl.py first.")
     data = json.loads(PATH.read_text())
     links = {
-        road["id"]: {k: road[k] for k in ("id", "name", "limits", "cross", "meters")}
+        road["id"]: {k: road.get(k) for k in (
+            "id", "name", "limits", "cross", "meters", "roadClass", "oneway", "taggedLanes", "taggedSpeed",
+        )}
         for road in data["links"]
     }
     names = {}

@@ -29,23 +29,23 @@ class DistrictValidationTest(unittest.TestCase):
     def test_full_street_bounded_and_multiple_extents(self):
         alor = "street:Jalan Alor"
         full = self.select("Reserve all mapped sections of Jalan Alor for runners only.", proposal())
-        self.assertEqual(full["spec"], {"segment": alor, "change": "closure", "period": "weekend"})
+        self.assertEqual(full["verified_spec"], {"segment": alor, "change": "closure", "period": "weekend"})
         bounded = self.select(
             "Limit the section of Jalan Alor between Changkat Bukit Bintang and Jalan Bukit Bintang.",
             proposal(endpoint_a="Changkat Bukit Bintang", endpoint_b="Jalan Bukit Bintang", change="speed", value=15),
-        )["spec"]
+        )["verified_spec"]
         self.assertEqual((bounded["segment"], bounded["value"], len(bounded["linkIds"])), (alor, 15, 8))
         multi = self.select("Reduce car capacity on both roads by 35%.", proposal(
-            change="capacity", value=35, additional_streets=["Jalan Mesui"]))["spec"]
+            change="capacity", value=35, additional_streets=["Jalan Mesui"]))["verified_spec"]
         self.assertEqual(multi["segments"], [alor, "street:Jalan Mesui"])
         self.assertEqual(multi["extent"], "Jalan Alor + Jalan Mesui")
 
     def test_raw_segment_is_used_only_when_explicitly_named(self):
         intent = proposal(segment_id="182295691-0")
         explicit = self.select("On Jalan Alor, close segment 182295691-0.", intent)
-        self.assertEqual(explicit["spec"]["segment"], "182295691-0")
+        self.assertEqual(explicit["verified_spec"]["segment"], "182295691-0")
         whole = self.select("Close Jalan Alor.", intent)
-        self.assertEqual(whole["spec"]["segment"], "street:Jalan Alor")
+        self.assertEqual(whole["verified_spec"]["segment"], "street:Jalan Alor")
 
     def test_latest_whole_street_request_overrides_earlier_block(self):
         first = "Close the Jalan Alor block, preset block:182295691-0 (segment 182295691-0)."
@@ -58,7 +58,7 @@ class DistrictValidationTest(unittest.TestCase):
                                   {"role": "planner", "text": correction}],
                         "draft": proposal(segment_id=stale_id).model_dump(),
                     })
-                    self.assertEqual(decision["spec"]["segment"], "street:Jalan Alor")
+                    self.assertEqual(decision["verified_spec"]["segment"], "street:Jalan Alor")
 
     def test_scope_corrections_keep_the_latest_geography(self):
         a, b = "Changkat Bukit Bintang", "Jalan Bukit Bintang"
@@ -88,7 +88,7 @@ class DistrictValidationTest(unittest.TestCase):
                     "draft": proposal(**fields).model_dump(),
                 })
                 self.assertEqual(decision["clarification"], "")
-                spec = decision["spec"]
+                spec = decision["verified_spec"]
                 self.assertEqual(spec["segment"], target)
                 selected = workflow.Selection(target, spec.get("linkIds", ()), spec.get("segments", ()))
                 self.assertEqual(len(selected.selected_ids()), count)
@@ -119,7 +119,7 @@ class DistrictValidationTest(unittest.TestCase):
     def test_comparisons_preserve_extents_and_demand(self):
         original = self.select("Reduce capacity from one junction to the other.", proposal(
             change="capacity", value=30, endpoint_a="Changkat Bukit Bintang", endpoint_b="Jalan Bukit Bintang"
-        ))["spec"] | {"tripCount": 1234}
+        ))["verified_spec"] | {"tripCount": 1234}
         for option, fields in [
             ({"change": "earlier", "trip_count": 900}, {"tripCount": 900, "change": "capacity", "value": 30}),
             ({"change": "capacity", "value": 45}, {"tripCount": 1234, "change": "capacity", "value": 45}),
@@ -156,11 +156,20 @@ class PlanningWorkflowTest(unittest.IsolatedAsyncioTestCase):
             spec = payload["spec"]
             return {"spec": spec, "targetIds": [spec["segment"]], "links": []}
 
+        async def model(schema, _, data):
+            if schema is workflow.DataDecision:
+                return schema(decision="use_evidence", question="")
+            if schema is workflow.ScenarioParameters:
+                self.assertEqual(data["checked_target"]["id"], first)
+                self.assertEqual(data["checked_target"]["demand"]["synthetic_car_trips"], 1800)
+                return schema(change="closure", period="weekend_am", value=None)
+            return workflow.Brief(headline="", findings=[])
+
         with (
             patch.object(workflow, "load_city_catalog", return_value=index),
             patch.object(kl_catalog, "load_city_catalog", return_value=index),
             patch.object(workflow, "compute", side_effect=compute),
-            patch.object(workflow, "openai_output", return_value=workflow.Brief(headline="", findings=[])),
+            patch.object(workflow, "openai_output", side_effect=model),
         ):
             pending = await workflow.advance({
                 "catalog": "kl", "question": "Close Jalan Bukit Bintang for a marathon next Saturday."
@@ -184,6 +193,10 @@ class PlanningWorkflowTest(unittest.IsolatedAsyncioTestCase):
         async def model(schema, _, data):
             if schema is workflow.Proposal:
                 return proposal()
+            if schema is workflow.DataDecision:
+                return schema(decision="use_evidence", question="")
+            if schema is workflow.ScenarioParameters:
+                return schema(change="closure", period="weekend", value=None)
             return workflow.Brief(
                 headline="Traffic shifts across the network",
                 findings=[
@@ -220,7 +233,14 @@ class PlanningWorkflowTest(unittest.IsolatedAsyncioTestCase):
                 {"evidence_id": "travel_time", "explanation": ""},
                 {"evidence_id": "target", "explanation": "The selected block is closed."},
             ])
-            self.assertEqual(ai.await_count, 3)
+            self.assertEqual([call.args[0] for call in ai.await_args_list], [
+                workflow.Proposal, workflow.DataDecision,
+                workflow.Proposal, workflow.DataDecision, workflow.ScenarioParameters, workflow.Brief,
+            ])
+            review = ai.await_args_list[3].args[2]["mapped_target"]
+            self.assertEqual(review["mapped_segments"], 4)
+            self.assertEqual(review, ai.await_args_list[4].args[2]["checked_target"])
+            self.assertEqual(review["demand"]["synthetic_car_trips"], 2400)
             self.assertEqual(solver.await_count, 2)
             with self.assertRaises(LookupError):
                 await workflow.advance(reply)
@@ -240,7 +260,7 @@ class PlanningWorkflowTest(unittest.IsolatedAsyncioTestCase):
                 "action": "explain", "thread_id": done["thread_id"], "question": "Where does traffic go?",
             })
             self.assertEqual(explained["result"], result)
-            self.assertEqual(ai.await_count, 5)
+            self.assertEqual([call.args[0] for call in ai.await_args_list[6:]], [workflow.Brief, workflow.Brief])
             self.assertEqual(solver.await_count, 4)
             with patch.object(workflow, "compute", side_effect=RuntimeError):
                 failed = await workflow.advance(dict(request, alternative={"change": "earlier", "trip_count": 1500}))
@@ -249,6 +269,40 @@ class PlanningWorkflowTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(failed["result"], result)
             retried = await workflow.advance(request)
             self.assertIn("1,800 trips", retried["report"]["evidence"]["alternative_scope"])
+
+    async def test_data_agent_can_pause_a_valid_request_and_resume_into_a_lookup(self):
+        ask = workflow.DataDecision(decision="ask_planner", question="Do you want a run or just the road facts?")
+        accept = workflow.DataDecision(decision="use_evidence", question="")
+        with (
+            patch.object(workflow, "openai_output", side_effect=[
+                proposal(), ask, proposal(topic="road_facts"), accept,
+            ]) as model,
+            patch.object(workflow, "compute", new_callable=AsyncMock) as solver,
+        ):
+            pending = await workflow.advance({"question": "Close Jalan Alor on Saturday."})
+            self.assertEqual(pending["clarification"], ask.question)
+            answer = await workflow.advance({
+                "action": "resume", "thread_id": pending["thread_id"],
+                "interrupt_id": pending["interrupt_id"], "question": "Just the mapped road facts.",
+            })
+            self.assertIn("Lane-count tags", answer["answer"])
+            self.assertNotIn("result", answer)
+            self.assertEqual(model.await_count, 4)
+            solver.assert_not_awaited()
+
+    async def test_builder_cannot_change_validated_parameters(self):
+        parameters = workflow.ScenarioParameters(change="speed", period="pm", value=35)
+        with (
+            patch.object(workflow, "openai_output", side_effect=[
+                proposal(change="speed", period="pm", value=15),
+                workflow.DataDecision(decision="use_evidence", question=""), parameters,
+            ]) as model,
+            patch.object(workflow, "compute", new_callable=AsyncMock) as solver,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Scenario Builder"):
+                await workflow.advance({"question": "Limit Jalan Alor to 15 km/h in the evening peak."})
+            self.assertEqual(model.await_count, 3)
+            solver.assert_not_awaited()
 
     async def test_legacy_manual_block_and_current_raw_segment(self):
         spec = {"segment": "182295691-0", "change": "closure", "period": "weekend", "tripCount": 2000}
@@ -270,20 +324,26 @@ class PlanningWorkflowTest(unittest.IsolatedAsyncioTestCase):
         ]
         with patch.object(workflow, "compute", new_callable=AsyncMock) as solver:
             for question, intent, expected in cases:
-                with patch.object(workflow, "openai_output", return_value=intent):
+                with patch.object(workflow, "openai_output", side_effect=[intent, workflow.DataDecision(decision="use_evidence", question="")]):
                     answer = await workflow.advance({"question": question})
                     self.assertIn(expected, answer["answer"])
                     self.assertNotIn("result", answer)
             solver.assert_not_awaited()
 
     async def test_district_busiest_and_named_baseline(self):
-        with patch.object(workflow, "openai_output", return_value=proposal(topic="busiest", street="")):
+        with patch.object(workflow, "openai_output", side_effect=[
+            proposal(topic="busiest", street=""), workflow.DataDecision(decision="use_evidence", question=""),
+            workflow.ScenarioParameters(change="baseline", period="weekend", value=None),
+        ]):
             answer = await workflow.advance({"question": "Which named segment has the highest baseline flow?"})
         self.assertIn("district's named segments", answer["answer"])
         self.assertIn("synthetic car trips", answer["answer"])
         self.assertNotIn("result", answer)
         intent = proposal(topic="baseline_flow", street="Jalan Pudu", period="am", change="unclear")
-        with patch.object(workflow, "openai_output", side_effect=[intent, ValueError("unavailable")]):
+        with patch.object(workflow, "openai_output", side_effect=[
+            intent, workflow.DataDecision(decision="use_evidence", question=""),
+            workflow.ScenarioParameters(change="baseline", period="am", value=None), ValueError("unavailable"),
+        ]):
             baseline = await workflow.advance({"question": "How busy is Jalan Pudu on weekday mornings?"})
         self.assertEqual(baseline["result"]["spec"]["change"], "baseline")
         self.assertEqual(baseline["result"]["trips"], 3600)

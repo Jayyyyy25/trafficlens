@@ -138,7 +138,8 @@ function turn(kind, message) {
 const trailLabels = {
   intent: {running: 'Understanding question…', done: 'Understood question', warning: 'Awaiting clarification'},
   selection: {done: 'Confirmed selected scenario'},
-  scenario: {done: 'Built scenario'},
+  data: {running: 'Reviewing mapped evidence…', done: 'Reviewed mapped evidence'},
+  scenario: {running: 'Building scenario…', done: 'Built scenario'},
   simulation: {running: 'Simulating baseline and scenario…', done: 'Simulated, converged', warning: 'Simulation reached its iteration limit'},
   alternative: {running: 'Simulating alternative…', done: 'Simulated alternative, converged', warning: 'Alternative reached its iteration limit', error: 'Alternative could not run'},
   saved: {done: 'Reused the saved simulation'},
