@@ -1,26 +1,24 @@
 # Intent Agent
 
-The Intent Agent turns a planner’s question into a confirmed scenario spec. It owns the conversation and uses [Data](data.md) to look up roads and the available demand profile. The [Scenario Builder](scenario-builder.md) receives the spec once the planner has confirmed it.
+The Intent Agent translates a planner's wording into a draft. It is the only LLM stage in the MVP. The [workflow](workflow.md) looks up the road and profile, presents the preview, and seals the confirmed [ScenarioSpec](interface-contract.md#intent-agent--scenario-builder) for the [Scenario Builder](scenario-builder.md).
 
-## Conversation and road matching
+## API and runtime
 
-1. Extract the intervention, street and optional cross streets, requested period, and any explicit alternatives or comparison metric. The prototype supports full closures to car traffic within the loaded district.
-2. Search the cached road index using the street description. Data returns candidate geometry, the available directions, and stable segment and link IDs. Use the same network snapshot for the preview and the eventual run.
-3. When a detail would change the run, ask the shortest question that resolves it. For example, if Market Street matches two blocks, show both on the map and ask the planner to choose. Allow up to three clarification turns. Use the direct picker if the wording remains ambiguous or the LLM is unavailable. An unsupported road or intervention gets a clear explanation of the available scope.
-4. If the requested time period has no matching profile, show the available profile and ask the planner to accept it. Keep the requested period and accepted profile separate so the briefing can say what was actually modeled.
-5. Highlight the entire proposed closure and show the modeled period together. Confirm this preview before handing off the spec. The confirmation action can be a button and does not need another LLM call. A later change to the segment, directions, or profile requires a fresh preview.
+Target CPython 3.12, `openai==2.8.1` and `pydantic==2.12.4`. Configure `OPENAI_API_KEY` on the application host. Default `TRAFFICLENS_INTENT_MODEL` to `gpt-5.4-mini-2026-03-17`. This pins a model snapshot for the demo. Use the synchronous OpenAI Responses API with a 15-second client timeout, zero SDK retries and `store=False`. Read `response.output_parsed` from `client.responses.parse(..., text_format=ParsedIntent)`. Use `TopicChoice` as the format for result questions. [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) · [Model snapshot](https://developers.openai.com/api/docs/models/gpt-5.4-mini) · [SDK release](https://pypi.org/project/openai/2.8.1/)
 
-Retain the current draft while clarifying. A reply such as “the block by Second Avenue” should update the location without dropping the previously stated Saturday period.
+Implement two operations on the injected parser. Their records are defined in the [shared contract](interface-contract.md#pydantic-models-for-the-conversation).
 
-## Confirmed scenario spec
-
-| Field | Meaning |
+| Operation | Instruction and result |
 |---|---|
-| `question` | Original question for the briefing. |
-| `network_snapshot_id` | Network version used to resolve and preview the closure. |
-| `alternatives` | The explicitly requested options, each with a label, `closure` intervention, and confirmed directed link IDs. A two-way closure includes all modeled directions on the selected block. |
-| `requested_period` | The planner’s wording or the normalized period, if supplied. |
-| `demand_profile_id` | The profile the planner saw and accepted. |
-| `comparison_metric` | The criterion the planner chose if requesting a ranking. A map showing both options can leave this unset. |
+| `parse_intent(text, context: IntentContext) -> ParsedIntent or ParserUnavailable` | Extract the intervention, road names and period. On the opening message of a revision, return only explicitly requested changes, using null for omitted road or period. On clarification, merge the reply into the current stage’s draft. Include the pending question and ordered choices so a reply such as “the second one” has a referent. |
+| `classify_result_question(text, closure_label, period_label) -> TopicChoice or ParserUnavailable` | Choose the supported topic that answers the question about the displayed run. Use `other` if the question asks for a new run, a forecast, or information outside the supported topics. Workflow obtains the actual answer from Reporter. |
 
-For the demo, “Close Market Street between First and Second on Saturday” should resolve to one highlighted block and the Saturday demo profile. “Close Market Street” should produce a question or picker when there are multiple candidate blocks. Neither request reaches the simulator before confirmation.
+Give the model the relevant stage context on each call. Workflow supplies the confirmed labels and pending prompt. Buttons for specific blocks and profiles send typed IDs directly to Workflow. The only accepted model outputs are the declared data fields. Keep executable IDs, tools, graph geometry and authority to confirm outside the model. A missing key returns `unconfigured`, a timeout or API failure returns `provider_error`, and a refusal, incomplete response, null parsed value or invalid fields return `invalid_output`. Each is a local `ParserUnavailable` outcome. Workflow offers the appropriate offline picker. Tests inject a deterministic implementation of both operations.
+
+## Interpretation rules
+
+Carry forward previously stated details when a reply resolves only one part of the question. A reply that explicitly changes the road or period updates that part. The workflow tracks up to three clarification turns, then offers the direct picker or a clear error when there is nothing compatible to select.
+
+For “close Jalan Mesui between Jalan Nagasari and Lorong Ceylon,” extract Jalan Mesui and those two cross streets. Extract only names actually supplied. A question about one driver’s route is outside the closure-impact workflow. Let Data decide whether they identify one supported block. If the planner asks for a holiday profile, preserve that request. The demo's Saturday profile can be offered for explicit acceptance when a holiday profile is absent. The original request stays in the draft and the briefing describes the period actually used.
+
+After the UI confirms the highlighted block and profile, Workflow copies their pinned IDs into `ScenarioSpec`. Construct this record from the validated selection. The confirmation action bypasses the LLM.

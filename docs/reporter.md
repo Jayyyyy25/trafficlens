@@ -1,23 +1,20 @@
 # Reporter
 
-The Reporter turns the [impact result](simulator.md) into a map, key figures, and a short briefing. The same result drives every view. A template is enough for the six-hour version. An LLM can add a plain-language interpretation using the findings supplied to it.
+The Reporter explains the [ImpactResult](interface-contract.md#simulator--reporter-and-ui) returned by the simulator. It is a local Markdown template in the MVP. The briefing and the [UI](ui.md) share the same numerical result and display formatting.
 
-## Map and figures
+## API and runtime
 
-- Draw the original road geometry and highlight the closed links with a distinct style. Use a signed color scale for increases and decreases, and a subdued style for unchanged links. Label the legend as a change in modeled vehicle volume and include the unit.
-- Show up to three named segments that gain the most traffic. Include direction or cross streets where needed so the planner can locate a finding. Clicking or hovering over a link can show its baseline flow, scenario flow, and change using the same rounding as the briefing.
-- If comparison is available, let the planner switch between alternatives. Keep the baseline and the change scale consistent across views. Show separate unserved-trip counts for each alternative when relevant.
-- For failed or incomplete runs, show the available status and any valid results. Where the run cannot support a comparison, omit the figure and explain the reason.
+Runtime target: Python 3.12, standard-library formatting and `pydantic==2.12.4` for result validation.
 
-## Briefing
+Implement `render_briefing(result: ImpactResult) -> str` in `trafficlens/workflow/reporter.py`. It runs in-process with no external calls. Provide `format_volume(value: float, *, signed: bool = False) -> str` in the same module for UI display. Round to one decimal place for display, drop a trailing .0, and prefix positive changes with + when signed. Normalize values that round to zero to display as 0. Keep the original values in the result record.
 
-| Part | Content |
-|---|---|
-| Question and scope | The confirmed closure, the modeled period, and the study area. |
-| Main findings | The streets where modeled flows increase most, with the same units and figures as the map. Include unserved trips when any occur. |
-| Interpretation | A short account of which nearby streets the planner should investigate and what drove that finding in the model. |
-| Assumptions and sources | Demand source and whether it is synthetic, assignment method, relevant defaults, and limitations such as a study boundary or incomplete convergence. |
+## Briefing logic
 
-If using an LLM, pass the relevant findings, stable link IDs, and caveats. Ask it to explain those findings. Render factual claims that contain quantities from the structured result, or use placeholders filled by code. Use the template when the LLM is unavailable or its explanation cannot be tied to the supplied findings.
+1. Name the confirmed block, modeled period and method. Describe shortest path as rerouting under the assumed demand. When `requested_period` has a value, show it alongside the accepted profile period. This also covers a holiday first requested in a follow-up. The actual modeled period always comes from the result's profile.
+2. Resolve each `top_gainer_link_ids` entry against `links` and use its label and signed volume change. Mention when no links gain volume. Use `LinkImpact.label` and `LinkImpact.direction` when distinguishing nearby links.
+3. Report served and unserved quantities for both runs in vehicles per modeled period. Explain any unserved quantity as trips without a route inside the model. Use the scenario trip total even when the closure has no rerouting alternatives.
+4. List the demand source and synthetic label, the network attribution, and the resolved parameters, units, and defaults from `result.parameters`. Cite valid source URLs where provided and show versioned local references as text. Treat every displayed value as modeled unless its source record identifies an observed input.
 
-For example, if the demo assigns 80 vehicles to a Pine Street segment in the baseline and 200 after the closure, the map and briefing both show a gain of 120 vehicles for the modeled period. The briefing can suggest checking that segment for diversion under the synthetic Saturday profile. Congestion and delay claims require model outputs that support them.
+For a result question, expose `explain_result(result: ImpactResult, topic: ResultTopic) -> str`. Use the same formatting and facts as the briefing. For `gainers`, show the ranked directed links and changes. For `trip_totals`, show input, served and unserved for each run. For `demand`, explain the requested and modeled periods, demand source and synthetic label. For `method`, describe the fixed trip table, shortest-path routing and closure exclusions. For `other`, state the available topics and scope. The answer uses the saved result and can run offline for a selected topic.
+
+The briefing describes results already present in the record. Use the signed link changes to identify roads worth examining. Omit unsupported congestion, delay, or recommendation claims. Tests should compare at least one named change and trip total between this output and the shared result.
