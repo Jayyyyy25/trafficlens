@@ -2,9 +2,12 @@
 const MODEL_PARAMETERS = {
   "periods": {
     "weekend": ["Weekend midday", 2400],
+    "weekend_am": ["Weekend morning", 1800],
+    "weekend_pm": ["Weekend evening", 2800],
     "am": ["Morning peak", 3600],
     "pm": ["Evening peak", 3200],
-    "offpeak": ["Weekday off-peak", 1800]
+    "offpeak": ["Weekday off-peak", 1800],
+    "night": ["Night", 1200]
   },
   "classDefaults": {
     "motorway": [80, 1500], "trunk": [60, 1200], "primary": [50, 850],

@@ -9,7 +9,7 @@
 <body>
 <header class="brandbar">
   <span class="brand"><svg aria-hidden="true" viewBox="0 0 34 28"><path d="M2 24C10 7 22 20 30 3M6 26C14 11 24 23 33 6"/><path stroke-dasharray="2 4" d="M4 25C12 9 23 22 32 4"/></svg>TrafficLens</span>
-  <span class="location"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>Bukit Bintang</span>
+  <span class="location"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg><span id="map-location">Bukit Bintang</span><a id="catalog-switch" href="/?catalog=kl" hidden>Use Kuala Lumpur map</a></span>
 </header>
 <main>
   <section class="conversation" aria-label="Scenario conversation">
@@ -20,17 +20,18 @@
         <div class="quiet-actions"><button data-dialog="examplesDialog">More examples</button><button id="sample">View sample result</button></div>
       </section>
       <div id="messages" aria-label="Conversation history"></div>
+      <ol id="evidence-trail" aria-label="Evidence trail" hidden></ol>
       <section id="results" aria-label="Scenario result" hidden>
         <p id="samplelabel" class="note" hidden>Sample scenario</p>
         <h2 id="title"></h2><p id="subtitle" class="note"></p>
-        <h3 id="table-title">Largest traffic shifts</h3>
-        <p class="note">Both directions combined per segment · vehicles per hour</p>
-        <div class="tablewrap"><table><thead><tr><th>Segment</th><th>Before</th><th>After</th><th>Change</th></tr></thead><tbody id="rows"></tbody></table></div>
         <section class="briefing" aria-label="Impact briefing">
           <h3>Impact briefing</h3>
-          <p id="report-status" class="note" role="status"></p>
-          <p id="report-headline" hidden></p>
-          <ul id="findings"></ul>
+          <p id="report-status" class="note sr" role="status"></p>
+          <div id="brief-content">
+            <p id="report-headline"></p>
+            <ul id="findings"></ul>
+            <p id="report-assumptions" class="note"></p>
+          </div>
           <details id="compare-controls">
             <summary>Compare a feasible alternative</summary>
             <label for="alternative">Arrangement to test</label>
@@ -44,6 +45,9 @@
             <button class="primary" id="compare" type="button">Run comparison</button>
           </details>
         </section>
+        <h3 id="table-title">Largest traffic shifts</h3>
+        <p class="note">Both directions combined per segment · vehicles per hour</p>
+        <div class="tablewrap"><table><thead><tr><th>Segment</th><th>Before</th><th>After</th><th>Change</th></tr></thead><tbody id="rows"></tbody></table></div>
         <div class="actions"><button data-dialog="detailsDialog">Run details</button><button id="copy">Copy briefing</button><button id="export">Export briefing</button></div>
         <div class="actions"><button data-dialog="topicsDialog">Ask about this result</button><button id="revise">Revise scenario</button><button id="fresh">New question</button></div>
       </section>
@@ -82,7 +86,7 @@
   </section>
 </main>
 <dialog id="detailsDialog" aria-labelledby="detailsTitle"><div class="dialog-head"><h2 id="detailsTitle">Run details</h2><button class="dismiss" aria-label="Close details">×</button></div>
-  <p id="convergence"></p><div id="metrics"></div><h3>Model and scenario record</h3><pre id="audit"></pre><section id="workflow-record" hidden><h3>Analysis workflow</h3><ol id="workflow-stages"></ol></section>
+  <p id="convergence"></p><div id="metrics"></div><h3>Briefing evidence</h3><ul id="report-evidence"></ul><h3>Model and scenario record</h3><pre id="audit"></pre><section id="workflow-record" hidden><h3>Analysis workflow</h3><ol id="workflow-stages"></ol></section>
 </dialog>
 <dialog id="topicsDialog" aria-labelledby="topicsTitle"><div class="dialog-head"><h2 id="topicsTitle">Ask about this result</h2><button class="dismiss" aria-label="Close questions">×</button></div>
   <div class="topics"><button data-topic="demand">What demand was modeled?</button><button data-topic="time">How did travel time change?</button><button data-topic="shift">Which segment gained the most traffic?</button></div>

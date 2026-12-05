@@ -1,6 +1,8 @@
-# TrafficLens · Bukit Bintang
+# TrafficLens · Kuala Lumpur
 
 Explore a one-hour change to car traffic in Kuala Lumpur’s P.120 Bukit Bintang constituency. Ask a planning question in the chat, or select a street on the map and configure the change directly. You can compare an alternative and ask questions about a completed run.
+
+The optional Kuala Lumpur catalogue extends block selection to the federal territory. Both catalogues use the same planner, map, assignment engine and evidence-backed briefing.
 
 ## Run locally
 
@@ -13,6 +15,19 @@ python3 -m venv .venv
 ```
 
 Open [the local workspace](http://127.0.0.1:8766). For connected chat, supply `OPENAI_API_KEY` to the server through its environment or the git-ignored `.env.trafficlens.local` file. `OPENAI_MODEL` overrides the default `gpt-4.1-mini`. The browser receives the workflow availability status. Manual simulations and a bounded local question interpreter work without a key.
+
+## Optional Kuala Lumpur catalogue
+
+```sh
+.venv/bin/pip install osmium==4.3.2 shapely==2.2.0
+.venv/bin/python tools/prepare_kl.py
+```
+
+The importer downloads the [Geofabrik Malaysia, Singapore and Brunei extract](https://download.geofabrik.de/asia/malaysia-singapore-brunei/) and clips driveable roads to the [Kuala Lumpur Federal Territory boundary](https://www.openstreetmap.org/relation/2939672). The download is about 250 MB. Both the source cache and the generated `data/kuala-lumpur.json` are Git-ignored. Use `--refresh` to update the snapshot, or supply `--source` and `--boundary` to reuse downloaded files. OpenStreetMap data are licensed under [ODbL](https://www.openstreetmap.org/copyright).
+
+After importing, restart the server and select **Use Kuala Lumpur map**, or open [the Kuala Lumpur workspace](http://127.0.0.1:8766/?catalog=kl). It models one selected block and roads within about 1 km of either end. It samples up to twelve mutually reachable junctions on the original network as origins and destinations, then tracks trips that lose a route after the closure. The district workspace is where whole-street and corridor studies run.
+
+Try “Close Jalan Bukit Bintang for a marathon next Saturday”, reply “Jalan Imbi”, and choose a matching block. “Weekend morning” selects the weekend morning profile. An explicit range such as “6am to 10am” remains in the briefing and sets the demand profile for one representative hour.
 
 ## Road selection and simulation
 
@@ -30,7 +45,7 @@ A simulation compares the existing network with a closure, a 1–99% capacity re
 
 LangGraph checkpoints the planning conversation and its results in server memory. Connected chat simulations use four OpenAI roles in sequence. The **Intent Agent** extracts the request. The **Data Agent** reviews its mapped extent, lane and speed coverage, demand and catalogue evidence, and can ask for clarification. The **Scenario Builder Agent** converts the verified request into a change, period and numeric value using the solver’s parameter register. The server checks these against the validated request and binds the exact road segments before running the JavaScript solver. The **Reporter Agent** explains the resulting evidence. A missing detail pauses the graph, and the composer sends the answer with the same thread and interrupt identifiers. Restarting the server clears these sessions.
 
-Node.js and the browser use the same static Frank–Wolfe solver. A Reporter can explain the computed evidence, and the briefing retains the figures and qualifications when the Reporter is unavailable. **Run details** shows the assignment diagnostics. **Export briefing** downloads the result as Markdown.
+Node.js and the browser use the same static Frank–Wolfe solver. The evidence trail tracks validated intent, network loading, scenario construction, convergence and briefing. A Reporter can explain the computed evidence, and the briefing retains the figures and qualifications when the Reporter is unavailable. **Run details** shows the full evidence and assignment diagnostics. **Export briefing** downloads the result as Markdown.
 
 Use **Compare a feasible alternative** to test another edit on the same extent and demand period. For **Start one hour earlier**, supply an estimated trip count. Both the alternative baseline and intervention use that count and the same relative origin–destination weights. **Ask about this result** sends the saved evidence directly to the Reporter. Manual controls supply a validated scenario directly to the solver. Comparisons reuse the primary run and process only the requested alternative. Mapped fact lookups can finish after Data review.
 
@@ -38,7 +53,7 @@ Programmatic manual requests to `/api/analyze` can specify `"catalog": "p120"` a
 
 ## Interpreting results
 
-OpenStreetMap and DOSM provide the geometry and study boundary. The four one-hour demand totals and origin–destination weights are synthetic. The model distributes trips from 32 mapped origin junctions across 5,862 possible destination junctions. The BPR congestion curve uses modelled road capacities and free-flow speeds. Static assignment omits signal queues, turn restrictions and time-specific access.
+OpenStreetMap supplies road geometry, and DOSM provides the district boundary. One-hour demand totals and origin–destination weights are synthetic, including the weekend morning, weekend evening and night profiles. The district model distributes trips from 32 mapped origin junctions across 5,862 possible destinations. The BPR congestion curve uses modelled road capacities and free-flow speeds. Static assignment omits signal queues, turn restrictions and time-specific access.
 
 The model reports demand that loses a connected route separately. Mean travel time covers completed trips. A drop in total vehicle-hours can accompany a loss of access. Segment flows count vehicles traversing each segment, so adding the flows on a street can count one trip several times. See [geographic sources and reproduction instructions](data/SOURCES.md).
 

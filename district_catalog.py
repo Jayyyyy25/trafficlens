@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
+from demand_profiles import Period
 
 from domain_knowledge import retrieve_guidance
 
@@ -19,7 +20,10 @@ PERIOD_LABELS = {
     "am": "weekday morning peak",
     "pm": "weekday evening peak",
     "weekend": "weekend midday",
+    "weekend_am": "weekend morning",
+    "weekend_pm": "weekend evening",
     "offpeak": "weekday off-peak",
+    "night": "night",
 }
 
 
@@ -43,7 +47,7 @@ class Proposal(BaseModel):
     segment_id: str
     change: Literal["closure", "capacity", "speed", "bus", "unclear"]
     value: float | None
-    period: Literal["weekend", "am", "pm", "offpeak", "unclear"]
+    period: Period | Literal["unclear"]
     uncertainty: str
 
 
@@ -222,10 +226,14 @@ def selection_record(proposal, target):
         record = {"id": target.key, "name": name, "extent": target.extent or extent}
     attrs = mapped_attributes()
     rows = [attrs[i] for i in ids]
+    return selected_road_evidence(proposal, record, rows, meta)
+
+
+def selected_road_evidence(proposal, record, rows, meta):
     record.update(
         {
             "mapped_segments": len(rows),
-            "road_classes": sorted({r["roadClass"] for r in rows}),
+            "road_classes": sorted({r.get("roadClass") or "default" for r in rows}),
             "roads_source": meta["source"],
             "boundary_source": meta["boundarySource"],
         }
@@ -237,9 +245,9 @@ def selection_record(proposal, target):
     ]:
         record[field] = sum(
             bool(
-                row["tagged" + prop]
-                or row["taggedForward" + prop]
-                or (not row["oneway"] and row["taggedBackward" + prop])
+                row.get("tagged" + prop)
+                or row.get("taggedForward" + prop)
+                or (not row.get("oneway") and row.get("taggedBackward" + prop))
             )
             for row in rows
         )
@@ -404,7 +412,7 @@ def check_proposal(proposal):
     if proposal.period == "unclear":
         return (
             None,
-            "Which hour should I model: weekday morning peak, evening peak, off-peak, or weekend midday?",
+            "What time should I model? For example, Saturday morning or weekday evening.",
         )
     if proposal.topic != "simulate":
         return target, None
@@ -576,10 +584,11 @@ INTENT_INSTRUCTIONS = """You are the Intent Agent in a hypothetical traffic-scen
                     A street event alone leaves access unclear; reserving a street exclusively for runners implies
                     closure. Capacity is percentage REDUCTION: halving = 50, remaining at 60 percent = 40. Lane
                     conversion is bus only for an explicit bus lane. Speed is a specified new limit in km/h.
-                    Never invent a missing number. Supported hours: weekday morning peak am, evening peak pm,
-                    weekday offpeak, weekend midday (Saturday/Sunday alone defaults to weekend midday). Each profile already represents one hour. An explicit profile such as
-                    weekend midday fully specifies the time. Never request exact start or end times for it. A specified
-                    period outside these profiles, ambiguous multi-road route, rolling closure, directional-only intervention
-                    or conflicting extents cannot be silently broadened. For unresolved qualifiers outside these supported options, write a direct clarification question in uncertainty. Clear it when resolved.
+                    Never invent a missing number. Supported profiles are weekday am, pm and offpeak, weekend,
+                    weekend_am, weekend_pm and night. The app maps clock windows to a profile for one modeled hour.
+                    Use the resolved_period from the app when present. A named profile such as weekend midday fully
+                    specifies the model timing. Leave uncertainty empty for a missing time or block because the app asks
+                    for those details. Use uncertainty for a rolling closure, a directional-only intervention or a
+                    conflicting extent that needs an explicit choice.
                     If the user asks only about baseline flow, do not assign a road change. Use unclear or null and
                     empty strings for absent fields; do not copy the reviewer's clarification question as a user fact."""

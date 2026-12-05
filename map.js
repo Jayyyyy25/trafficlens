@@ -20,7 +20,7 @@ function createNetworkMap(onPick) {
   }
   const edges = NETWORK.links.map(feature);
   const edgesById = new Map(edges.map(edge => [edge.item.id, edge]));
-  const land = MAP_CONTEXT.map(feature);
+  const land = NETWORK.catalogName === 'kl' ? [] : MAP_CONTEXT.map(feature);
   const rings = NETWORK.boundary.type === 'Polygon' ? [NETWORK.boundary.coordinates] : NETWORK.boundary.coordinates;
   const perimeter = rings.flat().map(points => feature({points}));
   const preferredLabels = new Set(Object.keys(NETWORK.targets).filter(id => id.startsWith('block:')).flatMap(id => NETWORK.targets[id]));
@@ -93,6 +93,7 @@ function createNetworkMap(onPick) {
       const buckets = new Map();
       for (const edge of visible) {
         const row = rows.get(edge.item.id);
+        if (!row) continue;
         const v = layer === 'Impact' ? row.delta : layer === 'Baseline' ? row.before : row.after;
         if (Math.abs(v) < .5) continue;
         const band = 1 + Math.round(Math.sqrt(Math.abs(v)/(layer === 'Impact' ? maxDelta : maxVolume))*6);
@@ -198,7 +199,15 @@ function createNetworkMap(onPick) {
     drag=null;
   };
   canvas.onlostpointercapture=()=>{drag=null;};
-  new ResizeObserver(schedule).observe(canvas);
+  let firstSize = true;
+  new ResizeObserver(() => {
+    if (firstSize && NETWORK.catalogName === 'kl' && canvas.clientWidth && canvas.clientHeight) {
+      width = canvas.clientWidth;
+      height = canvas.clientHeight;
+      firstSize = false;
+      overview();
+    } else schedule();
+  }).observe(canvas);
   schedule();
   return {fit, overview, update(next, ids, nextLayer, selection) {
     if (result !== next) {
