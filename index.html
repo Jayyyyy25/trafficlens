@@ -1,21 +1,76 @@
-<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#13262d"><title>TrafficLens · Scenario workspace</title><link rel="stylesheet" href="style.css"></head>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff"><title>TrafficLens · Bukit Bintang</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2034%2028%22%20fill%3D%22none%22%20stroke%3D%22%2320211e%22%20stroke-width%3D%222%22%3E%3Cpath%20d%3D%22M2%2024C10%207%2022%2020%2030%203M6%2026C14%2011%2024%2023%2033%206%22%2F%3E%3C%2Fsvg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
 <body>
-<header><div class="bar"><a class="brand" href="#workspace" aria-label="TrafficLens workspace"><span class="mark">≋</span>Traffic<span>Lens</span></a><nav aria-label="Workspace navigation"><a href="#workspace">Workspace</a><a href="#sources">Data sources</a></nav><span class="region">◎ &nbsp; Kuala Lumpur, MY</span></div></header>
-<main id="workspace">
-<section class="intro"><div><div class="eyebrow"><b></b> TRANSPORT PLANNING LAB</div><h1>Scenario workspace</h1><p>Explore how a street change redistributes traffic across Bukit Bintang.</p></div><button class="outline" id="export">↓ &nbsp; Export briefing</button></section>
-<div class="workgrid"><aside class="card builder"><div class="sectionlabel"><span class="square">⌁</span> SCENARIO BUILDER</div><h2>Plan an intervention</h2>
-<small id="mode">Offline · Rule-based interpreter</small><label for="question">Planning question</label><textarea id="question" maxlength="600">Could we reserve Jalan Alor exclusively for marathon runners on Saturday midday?</textarea><div id="followup" hidden><label for="answer">Your clarification</label><textarea id="answer" maxlength="600"></textarea></div>
-<button class="primary" id="interpret">Analyze question →</button><small class="feedback" role="status" id="feedback"></small>
-<details><summary>Manual scenario controls</summary><label for="segment">Street segment</label><select id="segment"></select><small id="bounds"></small>
-<label for="change">Intervention</label><select id="change"></select><label for="period">Demand period</label><select id="period"></select>
-<button class="primary" id="run">Apply manual scenario</button></details><small class="status" id="runstatus" role="status"></small></aside>
-<section class="mapcard"><div class="maphead"><div class="sectionlabel pale"><span class="dot"></span> NETWORK VIEW</div><div class="switch" aria-label="Map layer"><button data-layer="Impact" aria-pressed="true">Impact</button><button data-layer="Baseline">Baseline</button><button data-layer="Scenario">Scenario</button></div></div>
-<div class="mapsurface"><svg id="map" viewBox="0 0 780 410" role="img" aria-label="Bukit Bintang modelled traffic network"></svg><div class="compass">N<br>▴</div><div class="zoom"><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="reset" aria-label="Reset map view">⌖</button></div><div id="maptip" role="status"></div></div>
-<div class="mapfoot"><div id="legend"></div><a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a></div></section></div>
-<section class="results"><div class="resulthead"><div><div class="eyebrow"><b></b> SIMULATION RESULTS</div><h2 id="title"></h2><p id="subtitle"></p></div><span id="convergence" class="pill"></span></div><div id="metrics" class="metrics"></div>
-<div class="detailsgrid"><section class="card"><div class="sectionlabel">LINK ANALYSIS</div><h2>Largest traffic shifts</h2><p>Directional flows combined per mapped segment.</p><div class="tablewrap"><table><thead><tr><th>Road segment</th><th>Before</th><th>After</th><th>Δ veh/h</th></tr></thead><tbody id="rows"></tbody></table></div></section><section class="card"><div class="sectionlabel">PLANNING NOTE</div><h2>Impact briefing</h2><p id="brief"></p><details><summary>Model details &amp; scenario record</summary><pre id="audit"></pre></details></section></div></section>
-<section class="card"><div class="sectionlabel">GUIDED PRACTICE</div><h2>Try a planning question</h2><p>Select a question and choose Analyze question. Answer any clarification to continue.</p><div id="examples"></div></section>
-<section id="sources" class="card"><div class="sectionlabel">DATA REGISTER</div><h2>Where the numbers come from</h2><div class="sourcegrid"><div><h3>External · Street network</h3><p>Historical Bukit Bintang geometry, names, road classes, directions and available lane tags from OpenStreetMap. Latest edit in the extract is December 2026.</p><a href="https://www.openstreetmap.org/#map=17/3.1466/101.7089">Bukit Bintang on OSM ↗</a> · <a href="https://www.openstreetmap.org/copyright">ODbL attribution ↗</a></div><div><h3>Synthetic · Demo inputs</h3><p>Twelve junctions stand in for travel zones. Trip totals, origin and destination weights, period profiles, speeds, missing lane counts and capacities are demonstration assumptions.</p></div><div><h3>Computed · Model outputs</h3><p>Vehicle flows, travel times, distance and diversions come from fixed-demand car assignment. The demo uses no measured counts or live traffic feed.</p><a href="https://www.aequilibrae.com/docs/python/v1.5.2/traffic_assignment/traffic_assignment_insights.html">Assignment method reference ↗</a></div></div></section></main>
-<footer>TrafficLens &nbsp; / &nbsp; Transport planning workspace</footer>
-<script src="network.js"></script><script src="model.js"></script><script src="app.js"></script></body></html>
+<header class="brandbar">
+  <span class="brand"><svg aria-hidden="true" viewBox="0 0 34 28"><path d="M2 24C10 7 22 20 30 3M6 26C14 11 24 23 33 6"/><path stroke-dasharray="2 4" d="M4 25C12 9 23 22 32 4"/></svg>TrafficLens</span>
+  <span class="location"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>Bukit Bintang</span>
+</header>
+<main>
+  <section class="conversation" aria-label="Scenario conversation">
+    <div id="thread">
+      <section id="welcome">
+        <h1>Which street would you like to change?</h1>
+        <button id="suggest" class="suggest">Close Jalan Alor on weekends <span aria-hidden="true">↗</span></button>
+        <div class="quiet-actions"><button data-dialog="examplesDialog">More examples</button><button id="sample">View sample result</button></div>
+      </section>
+      <div id="messages" aria-label="Conversation history"></div>
+      <section id="results" aria-label="Scenario result" hidden>
+        <p id="samplelabel" class="note" hidden>Sample scenario</p>
+        <h2 id="title"></h2><p id="subtitle" class="note"></p>
+        <h3>Largest traffic shifts</h3>
+        <p class="note">Both directions combined per segment · vehicles per hour</p>
+        <div class="tablewrap"><table><thead><tr><th>Segment</th><th>Before</th><th>After</th><th>Change</th></tr></thead><tbody id="rows"></tbody></table></div>
+        <p id="brief"></p>
+        <div class="actions"><button data-dialog="detailsDialog">Run details</button><button id="copy">Copy briefing</button><button id="export">Export briefing</button></div>
+        <div class="actions"><button data-dialog="topicsDialog">Ask about this result</button><button id="revise">Revise scenario</button><button id="fresh">New question</button></div>
+      </section>
+    </div>
+    <div class="compose-area">
+      <p id="feedback" role="status"></p>
+      <form id="composer"><label class="sr" for="question" id="promptLabel">Planning question</label>
+        <textarea id="question" rows="2" maxlength="600" placeholder="Describe a street change…"></textarea>
+        <button id="interpret" class="send" type="submit" aria-label="Send message">↑</button>
+      </form>
+      <div class="compose-foot"><span id="mode">Local analysis</span><button id="cancelReply" hidden>Start a different question</button><button data-dialog="sourcesDialog">Data sources</button></div>
+    </div>
+  </section>
+  <section class="map-pane" aria-label="Bukit Bintang scenario map">
+    <svg id="map" viewBox="0 0 780 410" aria-label="Street network" role="img"></svg>
+    <div class="map-search"><label class="sr" for="segment">Find a street</label><select id="segment"><option value="">Find a street</option></select></div>
+    <div class="zoom"><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="reset" aria-label="Fit study area">⌖</button></div>
+    <form id="preview" class="float-card" hidden>
+      <h2 id="street"></h2><p id="bounds"></p><p id="scope" class="note"></p>
+      <div class="fields"><label>Intervention<select id="change"></select></label><label>Demand period<select id="period"></select></label></div>
+      <p id="demand" class="note"></p>
+      <div class="actions"><button class="primary" id="run" type="submit">Run scenario</button><button id="clear" type="button">Clear selection</button></div>
+    </form>
+    <div id="inspector" class="inspector" hidden><label class="sr" for="inspect">Inspect a mapped segment</label><select id="inspect"><option value="">Inspect a mapped segment</option></select>
+      <div id="inspectdetail" hidden><strong id="inspectname"></strong><p id="inspectvalues"></p><button id="previewHere">Preview change here</button></div>
+    </div>
+    <div class="map-bottom"><div id="hint">Click a listed block to preview a change</div>
+      <div id="layerbar" hidden><div class="switch" aria-label="Map view"><button data-layer="Baseline">Baseline</button><button data-layer="Scenario">With change</button><button data-layer="Impact" aria-pressed="true">Change</button></div><div id="legend"></div></div>
+    </div>
+    <a class="attribution" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
+  </section>
+</main>
+<dialog id="detailsDialog" aria-labelledby="detailsTitle"><div class="dialog-head"><h2 id="detailsTitle">Run details</h2><button class="dismiss" aria-label="Close details">×</button></div>
+  <p id="convergence"></p><div id="metrics"></div><h3>Model and scenario record</h3><pre id="audit"></pre>
+</dialog>
+<dialog id="topicsDialog" aria-labelledby="topicsTitle"><div class="dialog-head"><h2 id="topicsTitle">Ask about this result</h2><button class="dismiss" aria-label="Close questions">×</button></div>
+  <div class="topics"><button data-topic="demand">What demand was modeled?</button><button data-topic="time">How did travel time change?</button><button data-topic="shift">Which segment gained the most traffic?</button></div>
+</dialog>
+<dialog id="examplesDialog" aria-labelledby="examplesTitle"><div class="dialog-head"><h2 id="examplesTitle">Try a planning question</h2><button class="dismiss" aria-label="Close examples">×</button></div><div id="examples"></div></dialog>
+<dialog id="sourcesDialog" aria-labelledby="sourcesTitle"><div class="dialog-head"><h2 id="sourcesTitle">Data sources</h2><button class="dismiss" aria-label="Close sources">×</button></div>
+<h3>Street network</h3><p>Historical Bukit Bintang geometry, road classes, directions and available lane tags come from OpenStreetMap. The latest edit in the extract is December 2026.</p>
+<p><a href="https://www.openstreetmap.org/#map=17/3.1466/101.7089">District on OpenStreetMap</a> · <a href="https://www.openstreetmap.org/copyright">Attribution and license</a></p>
+<h3>Synthetic demand</h3><p>Twelve junctions represent travel zones. Trip totals, travel patterns, speeds, missing lane counts and capacities are demonstration assumptions.</p>
+<h3>Computed impacts</h3><p>Frank–Wolfe assignment estimates car flows, travel time and distance for one modeled hour. The model uses fixed demand and has no observed traffic counts or live feed.</p>
+<a href="https://www.aequilibrae.com/docs/python/v1.5.2/traffic_assignment/traffic_assignment_insights.html">Assignment method reference</a></dialog>
+<script src="network.js"></script><script src="model.js"></script><script src="app.js"></script>
+</body></html>
